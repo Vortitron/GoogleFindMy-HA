@@ -9,7 +9,10 @@ installations, where you cannot start the integration's Docker login helper
 The add-on is a thin wrapper around that helper. At every start it copies the
 **installed** integration and runs its own login scripts, so the produced
 `secrets.json` always matches the integration version you have installed. Chrome
-runs inside the add-on; you drive it from your browser through a noVNC viewer.
+runs inside the add-on; you drive it from your browser through a noVNC viewer,
+which opens inside Home Assistant with **OPEN WEB UI** (ingress). That works on
+every way you reach Home Assistant, also remotely, and needs no port and no
+password. The viewer is also published on port 7900 for direct LAN access.
 
 > [!NOTE]
 > The add-on is experimental. It has not been tested on Home Assistant OS or
@@ -56,9 +59,10 @@ The button opens your Home Assistant with this repository pre-filled. Without it
 ## Usage
 
 1. Set `google_email` and save.
-2. Start the add-on and open its **Log** tab.
-3. The log shows a line like
-   `noVNC available at http://<address>:7900 (password: …)`.
+2. Start the add-on and click **OPEN WEB UI**. The viewer opens inside Home
+   Assistant; until Chrome is up the page says it is waiting.
+3. Instead of OPEN WEB UI you can use the direct viewer: the **Log** tab shows a
+   line like `noVNC available at http://<address>:7900 (password: …)`.
    The password is new for every start. Open the address in your browser
    (replace `<home-assistant-host>` with your host's address if `novnc_host` is
    empty) and enter the password.

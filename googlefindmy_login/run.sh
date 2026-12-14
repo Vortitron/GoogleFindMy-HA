@@ -9,7 +9,8 @@
 #   2. copies the installed integration to /app/gfmy (without stored credentials),
 #   3. installs the integration's start-novnc.sh,
 #   4. pre-fills the account address in /share/googlefindmy/secrets.json,
-#   5. runs the integration's docker-login/entrypoint.sh and passes its exit status on.
+#   5. starts the ingress front (nginx), which shows the viewer inside Home Assistant,
+#   6. runs the integration's docker-login/entrypoint.sh and passes its exit status on.
 #
 # The roots below default to the add-on container paths. The GFMY_ADDON_*
 # variables exist for the tests in tests/test_addon_login_run_sh.py; the
@@ -25,6 +26,9 @@ BUILD_REQUIREMENTS="${GFMY_ADDON_BUILD_REQUIREMENTS:-/app/requirements.txt}"
 RUN_USER="${GFMY_ADDON_USER:-seluser}"
 RUN_GROUP="${GFMY_ADDON_GROUP:-seluser}"
 SUDO="${GFMY_ADDON_SUDO:-sudo}"
+NGINX="${GFMY_ADDON_NGINX:-nginx}"
+INGRESS_TEMPLATE="${GFMY_ADDON_INGRESS_TEMPLATE:-/opt/gfmy-ingress/nginx.conf.template}"
+INGRESS_RUN="${GFMY_ADDON_INGRESS_RUN:-/tmp/gfmy-ingress}"
 
 SOURCE="${HA_ROOT}/custom_components/googlefindmy"
 TARGET_DIR="${SHARE}/googlefindmy"
@@ -209,8 +213,32 @@ unset GFMY_CLEARTEXT GFMY_NOVNC_HARDEN GFMY_NOVNC_TLS \
   GFMY_HOST_UID GFMY_HOST_GID GOOGLEFINDMY_NOVNC_PASSWORD
 unset options_json option_lines option_values opt_email
 
+# --- 6b. Ingress front ----------------------------------------------------------
+# nginx on the ingress port shows the viewer inside Home Assistant (OPEN WEB UI).
+# Its landing page needs the per-run viewer password, which entrypoint.sh mints
+# later and hands over through GFMY_NOVNC_PASSWORD_FILE. The folder is private
+# to the login user and the container's /tmp starts empty with every run. If
+# nginx does not come up, the sign-in still works through the published port.
+viewer_scheme="http"
+[ -n "${opt_novnc_host}" ] && viewer_scheme="https"
+ingress_ok=""
+if mkdir -p -m 0700 "${INGRESS_RUN}" \
+  && sed "s|@VIEWER_SCHEME@|${viewer_scheme}|g" "${INGRESS_TEMPLATE}" \
+    >"${INGRESS_RUN}/nginx.conf"; then
+  rm -f "${INGRESS_RUN}/viewer-password"
+  "${NGINX}" -e stderr -c "${INGRESS_RUN}/nginx.conf" &
+  ingress_ok=1
+fi
+if [ -n "${ingress_ok}" ]; then
+  export GFMY_NOVNC_PASSWORD_FILE="${INGRESS_RUN}/viewer-password"
+  export GOOGLEFINDMY_NOVNC_INGRESS=1
+else
+  fail "could not start the viewer inside Home Assistant; use the port 7900 address from the log below"
+  unset GFMY_NOVNC_PASSWORD_FILE GOOGLEFINDMY_NOVNC_INGRESS
+fi
+
 # --- 7. Run the integration's entrypoint.sh -----------------------------------
-info "Open the noVNC URL from the log below and sign in to Google."
+info "Click OPEN WEB UI on the add-on page (or open the noVNC URL from the log below) and sign in to Google."
 info "When the log shows 'Goodbye!', the sign-in is complete and the add-on stops; stop it yourself if it keeps running."
 
 # entrypoint.sh comes from a HACS ZIP without the executable bit, so it runs

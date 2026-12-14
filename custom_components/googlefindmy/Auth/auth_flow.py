@@ -175,10 +175,19 @@ def container_sign_in_notice(
     # LAN-hardened bind; on the loopback default it stays unset and the
     # base image's fixed "secret" is what the viewer actually accepts.
     password = os.environ.get("GOOGLEFINDMY_NOVNC_PASSWORD", "secret")
+    # The Home Assistant add-on also serves the viewer through ingress; there the
+    # page passes the password itself, so the port is only the fallback.
+    if os.environ.get("GOOGLEFINDMY_NOVNC_INGRESS") == "1":
+        open_step = (
+            "  1. Click OPEN WEB UI on the add-on page (no password needed), "
+            f"or open {url} (password: {password})."
+        )
+    else:
+        open_step = f"  1. Open {url} in your browser (password: {password})."
     lines = [
         "==================================================",
         heading,
-        f"  1. Open {url} in your browser (password: {password}).",
+        open_step,
         "  2. Chrome opens by itself in that view within a few seconds.",
         f"  3. {last_step}",
         *notes,

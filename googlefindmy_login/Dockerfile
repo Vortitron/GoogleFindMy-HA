@@ -30,6 +30,14 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl \
  && rm -rf /var/lib/apt/lists/*
 
+# nginx is the ingress front (ingress/nginx.conf.template): it shows the viewer
+# inside Home Assistant. A separate step, so the mirrored steps above stay as
+# they are in docker-login/Dockerfile.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nginx \
+ && rm -rf /var/lib/apt/lists/*
+COPY ingress/index.html ingress/nginx.conf.template /opt/gfmy-ingress/
+
 # Keep the base image's noVNC launcher; run.sh installs the integration's
 # start-novnc.sh over /opt/bin/start-novnc.sh at start.
 RUN cp -a /opt/bin/start-novnc.sh /opt/bin/start-novnc.base.sh

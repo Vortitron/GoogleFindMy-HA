@@ -30,9 +30,16 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN_SH = ROOT / "googlefindmy_login" / "run.sh"
 INTEGRATION = ROOT / "custom_components" / "googlefindmy"
 DOCKER_LOGIN = INTEGRATION / "docker-login"
+INGRESS_TEMPLATE = ROOT / "googlefindmy_login" / "ingress" / "nginx.conf.template"
 
 EMAIL = "owner@example.com"
 OTHER_EMAIL = "other@example.com"
+
+# Stands in for nginx, which run.sh starts in the background: records its
+# arguments and exits.
+STUB_NGINX = """#!/usr/bin/env bash
+printf '%s\\n' "$@" > "$GFMY_TEST_RECORD.nginx"
+"""
 
 STUB_ENTRYPOINT = """#!/usr/bin/env bash
 out="$GFMY_TEST_RECORD"
@@ -119,6 +126,9 @@ class AddonFixture:
             "GFMY_ADDON_USER": _run(["id", "-un"]),
             "GFMY_ADDON_GROUP": _run(["id", "-gn"]),
             "GFMY_ADDON_SUDO": str(self.tmp / "sudo-stub"),
+            "GFMY_ADDON_NGINX": str(self.tmp / "nginx-stub"),
+            "GFMY_ADDON_INGRESS_TEMPLATE": str(INGRESS_TEMPLATE),
+            "GFMY_ADDON_INGRESS_RUN": str(self.tmp / "gfmy-ingress"),
             "GFMY_TEST_RECORD": str(self.record),
             "GFMY_TEST_SUDO_LOG": str(self.sudo_log),
             # Inherited values that run.sh must clear before entrypoint.sh starts.
@@ -175,6 +185,10 @@ def addon(tmp_path: Path) -> AddonFixture:
     novnc = integration / "docker-login" / "start-novnc.sh"
     novnc.write_text("#!/usr/bin/env bash\necho novnc\n", encoding="utf-8")
     novnc.chmod(0o644)
+
+    nginx = tmp_path / "nginx-stub"
+    nginx.write_text(STUB_NGINX, encoding="utf-8")
+    nginx.chmod(0o755)
 
     sudo = tmp_path / "sudo-stub"
     sudo.write_text(STUB_SUDO, encoding="utf-8")
@@ -732,6 +746,70 @@ def test_the_add_on_log_offers_only_add_on_remedies(
     for where, text in texts.items():
         for needle in _NOT_IN_THE_ADD_ON:
             assert needle not in text, f"{where}: {needle!r} in {text!r}"
+
+
+# --- ingress front -------------------------------------------------------------------
+
+
+def test_run_sh_starts_nginx_and_hands_over_the_password_file(
+    addon: AddonFixture,
+) -> None:
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    run_dir = addon.tmp / "gfmy-ingress"
+    conf = run_dir / "nginx.conf"
+    assert addon.recorded(".nginx").read_text(encoding="utf-8").splitlines() == [
+        "-e",
+        "stderr",
+        "-c",
+        str(conf),
+    ]
+    assert "proxy_pass http://127.0.0.1:7900;" in conf.read_text(encoding="utf-8")
+    assert "@VIEWER_SCHEME@" not in conf.read_text(encoding="utf-8")
+    assert stat.S_IMODE(run_dir.stat().st_mode) == 0o700
+    env = addon.entrypoint_env()
+    assert env["GFMY_NOVNC_PASSWORD_FILE"] == str(run_dir / "viewer-password")
+    assert env["GOOGLEFINDMY_NOVNC_INGRESS"] == "1"
+    assert "OPEN WEB UI" in result.stdout
+
+
+def test_run_sh_proxies_https_when_novnc_host_enables_tls(addon: AddonFixture) -> None:
+    addon.write_options(novnc_host="192.168.1.50")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    conf = (addon.tmp / "gfmy-ingress" / "nginx.conf").read_text(encoding="utf-8")
+    assert "proxy_pass https://127.0.0.1:7900;" in conf
+
+
+def test_run_sh_removes_a_stale_password_file(addon: AddonFixture) -> None:
+    run_dir = addon.tmp / "gfmy-ingress"
+    run_dir.mkdir(mode=0o700)
+    (run_dir / "viewer-password").write_text("old", encoding="utf-8")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert not (run_dir / "viewer-password").exists()
+
+
+def test_run_sh_without_template_still_starts_the_sign_in(addon: AddonFixture) -> None:
+    result = addon.run(GFMY_ADDON_INGRESS_TEMPLATE=str(addon.tmp / "missing"))
+    assert result.returncode == 0, result.stderr
+    assert "port 7900" in result.stderr
+    assert not addon.recorded(".nginx").exists()
+    env = addon.entrypoint_env()
+    assert "GFMY_NOVNC_PASSWORD_FILE" not in env
+    assert "GOOGLEFINDMY_NOVNC_INGRESS" not in env
+
+
+def test_run_sh_drops_an_inherited_ingress_flag_on_failure(addon: AddonFixture) -> None:
+    result = addon.run(
+        GFMY_ADDON_INGRESS_TEMPLATE=str(addon.tmp / "missing"),
+        GOOGLEFINDMY_NOVNC_INGRESS="1",
+        GFMY_NOVNC_PASSWORD_FILE=str(addon.tmp / "elsewhere"),
+    )
+    assert result.returncode == 0, result.stderr
+    env = addon.entrypoint_env()
+    assert "GFMY_NOVNC_PASSWORD_FILE" not in env
+    assert "GOOGLEFINDMY_NOVNC_INGRESS" not in env
 
 
 def _run_sh_text() -> str:

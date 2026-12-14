@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google sign-in</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; line-height: 1.5; }
+</style>
+</head>
+<body>
+<p id="status">Starting the Google sign-in&hellip;</p>
+<script>
+// Ingress landing page of the googlefindmy_login add-on. Home Assistant serves
+// the add-on under /api/hassio_ingress/<session>/, so every address is built
+// from this page's own path. The password is the per-run noVNC password that
+// entrypoint.sh mints; it goes into the fragment (#), which the browser never
+// sends to a server, and noVNC reads its settings from there as well.
+(function () {
+  "use strict";
+  var base = window.location.pathname.replace(/[^/]*$/, "");
+  var status = document.getElementById("status");
+  var tries = 0;
+
+  function open(password) {
+    var settings = [
+      "autoconnect=true",
+      "reconnect=true",
+      "resize=scale",
+      "path=" + encodeURIComponent(base.replace(/^\//, "") + "websockify"),
+      "password=" + encodeURIComponent(password)
+    ];
+    window.location.replace(base + "vnc.html#&" + settings.join("&"));
+  }
+
+  function attempt() {
+    tries += 1;
+    fetch(base + "gfmy-viewer-password", { cache: "no-store", credentials: "same-origin" })
+      .then(function (response) {
+        if (!response.ok) { throw new Error(String(response.status)); }
+        return response.text();
+      })
+      .then(function (password) {
+        if (!password) { throw new Error("empty"); }
+        open(password);
+      })
+      .catch(function () {
+        status.textContent = tries < 90
+          ? "Waiting for the browser in the add-on to start…"
+          : "The viewer did not start. Check the add-on's Log tab.";
+        if (tries < 90) { window.setTimeout(attempt, 2000); }
+      });
+  }
+
+  attempt();
+})();
+</script>
+</body>
+</html>

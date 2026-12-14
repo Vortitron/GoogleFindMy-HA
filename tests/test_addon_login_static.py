@@ -7,7 +7,8 @@ the manifest and the build inputs:
 
 * ``config.yaml`` keeps the security-relevant settings: no published image, only
   amd64 and aarch64, manual boot, ``init: false``, Home Assistant configuration
-  mapped read-only, only port ``7900/tcp`` published, no Supervisor API, no extra
+  mapped read-only, only port ``7900/tcp`` published (ingress shows the viewer
+  inside Home Assistant), no Supervisor API, no extra
   privileges, and exactly the six options of the option schema.
 * The repository contains exactly one add-on manifest outside dot folders, so
   the Supervisor's recursive search finds no second add-on.
@@ -48,7 +49,6 @@ OPTION_KEYS = {
 }
 FORBIDDEN_KEYS = {
     "image",
-    "ingress",
     "hassio_api",
     "homeassistant_api",
     "privileged",
@@ -60,7 +60,14 @@ FORBIDDEN_KEYS = {
 }
 
 # Build inputs covered by the digest pin, in a fixed order.
-DIGEST_INPUTS = ("Dockerfile", "run.sh", "requirements.txt", "config.yaml")
+DIGEST_INPUTS = (
+    "Dockerfile",
+    "run.sh",
+    "requirements.txt",
+    "config.yaml",
+    "ingress/nginx.conf.template",
+    "ingress/index.html",
+)
 # Placeholder for a version paired before ``run.sh`` existed (not used any more).
 DIGEST_PLACEHOLDER = "armed-together-with-run.sh"
 # Version -> sha256 of the build inputs. Pair a new entry for every change; the
@@ -70,6 +77,8 @@ PINNED_BUILD_DIGESTS = {
     "0.1.1": "af74008cbce4d69e12114bc9d37703deb7cbc04b4932fb1061ca5d4392d20902",
     "0.1.2": "b0ac074d78ac84fb85a18498dc4ce39722e6f050a0aa705e4ba32f6fb91c1d06",
     "0.1.3": "542899707560a209dfd299f44f5c329e9de0a6dda604c23c4cbee977f34c5512",
+    # From 0.2.0 on the digest also covers the ingress files.
+    "0.2.0": "4a180b62fa96920b187108dfa629643d76dbd11a25b537679d99997d29219b44",
 }
 
 # Build steps of docker-login/Dockerfile that the add-on Dockerfile repeats verbatim.

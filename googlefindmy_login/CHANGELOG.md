@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- The viewer opens inside Home Assistant: start the add-on and click
+  **OPEN WEB UI** (ingress). No port, address or password to copy, and it works
+  however you reach Home Assistant, also remotely. An nginx front in the add-on
+  admits only the Supervisor's ingress proxy and passes the per-run viewer
+  password to noVNC itself. The direct viewer on port 7900 works as before.
+
 ## 0.1.3
 
 - The add-on now checks for and copies the installed integration as root, so it

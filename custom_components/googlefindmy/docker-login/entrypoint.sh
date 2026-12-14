@@ -147,6 +147,16 @@ print("".join(secrets.choice(alphabet) for _ in range(8)))' 2>/dev/null || true)
   # default. On a loopback login neither is set, so both keep showing "secret".
   export SE_VNC_PASSWORD="${_gfmy_pw}"
   export GOOGLEFINDMY_NOVNC_PASSWORD="${_gfmy_pw}"
+  # Opt-in hand-over for the Home Assistant add-on's ingress page: it opens the
+  # viewer inside Home Assistant and needs the same per-run password, but starts
+  # before this script mints it. Only the add-on sets GFMY_NOVNC_PASSWORD_FILE
+  # (a path in its private /tmp folder); the file is created with mode 0600 and
+  # never leaves the container. A failed write only costs the ingress page; the
+  # viewer on the port keeps working with the password from the log.
+  if [ -n "${GFMY_NOVNC_PASSWORD_FILE:-}" ]; then
+    ( umask 077 && printf '%s' "${_gfmy_pw}" >"${GFMY_NOVNC_PASSWORD_FILE}" ) \
+      || echo "[entrypoint] WARNING: could not hand the viewer password to the ingress page." >&2
+  fi
   unset _gfmy_pw _gfmy_chars _gfmy_n _gfmy_limit _gfmy_byte
 fi
 
@@ -485,6 +495,10 @@ fi
 # via compose (LAN address with --ip, else
 # loopback); a manual `docker run` falls back to localhost.
 echo "[entrypoint] noVNC available at ${GOOGLEFINDMY_NOVNC_URL:-http://localhost:7900} (password: ${GOOGLEFINDMY_NOVNC_PASSWORD:-secret})."
+# The Home Assistant add-on also serves the viewer through ingress (set by its run.sh).
+if [ "${GOOGLEFINDMY_NOVNC_INGRESS:-}" = "1" ]; then
+  echo "[entrypoint] Easier: click OPEN WEB UI on the add-on page; the viewer opens inside Home Assistant, no password needed."
+fi
 
 # /data is a host bind mount whose owner/mode we do not control. Take ownership
 # for the container user for the duration of the run so main.py's atomic write of
