@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- The option `google_email` is optional. Left empty, the login uses the
+  account you sign in with, so nothing needs to be typed in the add-on
+  configuration. Before, saving the configuration with the field empty failed
+  with "expected an email address". A value still pins the account as before.
+
 ## 0.2.0
 
 - The viewer opens inside Home Assistant: start the add-on and click

@@ -2,9 +2,9 @@ configuration:
   google_email:
     name: Google account
     description: >-
-      The Google account you sign in with. Enter it the way Google shows it.
-      Without "Sign in again", signing in with a different account stops the
-      login without saving anything.
+      Optional. Leave it empty to use the account you sign in with. When set,
+      signing in with a different account stops the login without saving
+      anything, unless "Sign in again" is on. Enter it the way Google shows it.
   reauth:
     name: Sign in again
     description: >-

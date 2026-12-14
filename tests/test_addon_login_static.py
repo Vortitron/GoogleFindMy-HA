@@ -79,6 +79,7 @@ PINNED_BUILD_DIGESTS = {
     "0.1.3": "542899707560a209dfd299f44f5c329e9de0a6dda604c23c4cbee977f34c5512",
     # From 0.2.0 on the digest also covers the ingress files.
     "0.2.0": "4a180b62fa96920b187108dfa629643d76dbd11a25b537679d99997d29219b44",
+    "0.2.1": "dd0a7078f41f06271c0aca1d5fce2db3c67e5f5bca0ea1f95eaadb0dbd9facfc",
 }
 
 # Build steps of docker-login/Dockerfile that the add-on Dockerfile repeats verbatim.
@@ -157,8 +158,10 @@ def test_option_schema_has_exactly_the_planned_keys() -> None:
     config = _config()
     schema = config["schema"]
     assert set(schema) == OPTION_KEYS
-    # Required and typed as an e-mail address: no trailing ``?``.
-    assert schema["google_email"] == "email"
+    # Optional, but typed as an e-mail address when set. No default in
+    # ``options``: an empty string fails the Supervisor's e-mail check.
+    assert schema["google_email"] == "email?"
+    assert "google_email" not in config["options"]
     assert schema["reauth"] == "bool"
     assert schema["debug"] == "bool"
     for key in ("novnc_host", "keyboard_layout", "locale"):

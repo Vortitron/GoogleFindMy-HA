@@ -49,7 +49,7 @@ The button opens your Home Assistant with this repository pre-filled. Without it
 
 | Option | Required | Meaning |
 | --- | --- | --- |
-| `google_email` | yes | The Google account that owns your trackers. Sign in with **exactly this account** in the viewer. |
+| `google_email` | no | The Google account that owns your trackers. Empty: the account you sign in with is used. Set: sign in with **exactly this account** in the viewer, or the login stops. |
 | `reauth` | no | Force a fresh sign-in even if a usable `secrets.json` exists. Also the way to switch to another account (see below). |
 | `debug` | no | Verbose logging of the login and key steps. |
 | `novnc_host` | no | The LAN address of your Home Assistant host (for example `192.168.1.20`). When set, the viewer uses HTTPS with a self-signed certificate. A loopback address (`127.0.0.1`, `::1`, `localhost`) is rejected. |
@@ -58,7 +58,8 @@ The button opens your Home Assistant with this repository pre-filled. Without it
 
 ## Usage
 
-1. Set `google_email` and save.
+1. Optional: set `google_email` and save. Without it, the account you sign in
+   with is used.
 2. Start the add-on and click **OPEN WEB UI**. The viewer opens inside Home
    Assistant; until Chrome is up the page says it is waiting.
 3. Instead of OPEN WEB UI you can use the direct viewer: the **Log** tab shows a

@@ -8,7 +8,7 @@
 #   1. reads the add-on options,
 #   2. copies the installed integration to /app/gfmy (without stored credentials),
 #   3. installs the integration's start-novnc.sh,
-#   4. pre-fills the account address in /share/googlefindmy/secrets.json,
+#   4. pre-fills the account address in /share/googlefindmy/secrets.json (when set),
 #   5. starts the ingress front (nginx), which shows the viewer inside Home Assistant,
 #   6. runs the integration's docker-login/entrypoint.sh and passes its exit status on.
 #
@@ -54,8 +54,9 @@ def text(key):
     return value.strip()
 
 email = text("google_email")
-if "@" not in email:
-    sys.exit("[addon] ERROR: set the option google_email to your Google account address")
+# Optional: empty means "the account that signs in". A value must be an address.
+if email and "@" not in email:
+    sys.exit("[addon] ERROR: google_email is not an e-mail address; correct it, or leave it empty to use the account you sign in with")
 values = (
     email,
     "1" if data.get("reauth") is True else "",
@@ -131,12 +132,17 @@ if "${SUDO}" test -L "${TARGET_DIR}"; then
 fi
 "${SUDO}" install -d -o "${RUN_USER}" -g "${RUN_GROUP}" -m 0700 "${TARGET_DIR}"
 
+# Without google_email nothing is pre-filled: the login takes the address of the
+# account that signs in, and a username already in the file still guards against
+# a switch of accounts (main.py stops unless reauth is set).
 prefill_rc=0
 GFMY_ADDON_EMAIL="${opt_email}" python3 -I -c '
 import json, os, sys, tempfile
 
 path = sys.argv[1]
 email = os.environ["GFMY_ADDON_EMAIL"]
+if not email:
+    sys.exit(0)
 try:
     with open(path, encoding="utf-8") as handle:
         raw = handle.read()

@@ -175,6 +175,38 @@ class TestEnsureAuthenticated:
         # No secrets file was written on the abort path.
         assert not (tmp_path / "Auth" / "secrets.json").is_file()
 
+    def test_add_on_without_detected_email_stops_instead_of_prompting(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:  # type: ignore[no-untyped-def]
+        """In the add-on, stdin carries only the "q" for the device list; with
+        no e-mail from the Chrome session the run stops and names the option
+        instead of reading that "q" as the account address."""
+        from custom_components.googlefindmy import main as cli_main
+
+        monkeypatch.setattr(cli_main, "_this_dir", tmp_path, raising=True)
+        monkeypatch.setenv("GOOGLEFINDMY_ADDON_LOGIN", "1")
+
+        from custom_components.googlefindmy.Auth import auth_flow
+
+        monkeypatch.setattr(
+            auth_flow,
+            "request_oauth_account_token_flow",
+            lambda: ("oauth-without-email", ""),
+            raising=True,
+        )
+
+        def _no_prompt(_prompt: str = "") -> str:
+            raise AssertionError("the add-on must not prompt for the e-mail")
+
+        monkeypatch.setattr("builtins.input", _no_prompt)
+
+        with pytest.raises(SystemExit) as excinfo:
+            cli_main._ensure_authenticated()
+
+        assert excinfo.value.code == 1
+        assert "google_email" in capsys.readouterr().err
+        assert not (tmp_path / "Auth" / "secrets.json").is_file()
+
     def test_stale_derived_tokens_purged_before_write(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch
     ) -> None:  # type: ignore[no-untyped-def]

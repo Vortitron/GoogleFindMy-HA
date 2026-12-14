@@ -5,7 +5,7 @@
 # The viewer opens inside Home Assistant through ingress (OPEN WEB UI); port 7900
 # stays for a direct LAN viewer.
 name: Google Find My Device login
-version: "0.2.0"
+version: "0.2.1"
 slug: googlefindmy_login
 description: One-time Google sign-in for the Google Find My Device integration
 url: https://github.com/BSkando/GoogleFindMy-HA
@@ -29,11 +29,10 @@ ports:
 ports_description:
   7900/tcp: Direct noVNC viewer for the Google sign-in (OPEN WEB UI needs no port)
 options:
-  google_email: ""
   reauth: false
   debug: false
 schema:
-  google_email: email
+  google_email: email?
   reauth: bool
   debug: bool
   novnc_host: str?

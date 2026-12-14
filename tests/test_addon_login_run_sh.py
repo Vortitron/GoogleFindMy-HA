@@ -297,6 +297,47 @@ def test_prefill_creates_the_bundle(addon: AddonFixture) -> None:
     assert stat.S_IMODE(addon.secrets.parent.stat().st_mode) == 0o700
 
 
+def test_empty_email_skips_the_prefill_and_starts_the_sign_in(
+    addon: AddonFixture,
+) -> None:
+    addon.write_options(google_email="")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert addon.recorded(".script").is_file()
+    assert not addon.secrets.exists()
+    assert stat.S_IMODE(addon.secrets.parent.stat().st_mode) == 0o700
+
+
+def test_missing_email_option_skips_the_prefill(addon: AddonFixture) -> None:
+    addon.options.chmod(0o600)
+    addon.options.write_text(json.dumps({"reauth": False, "debug": False}))
+    addon.options.chmod(0)
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    assert not addon.secrets.exists()
+
+
+def test_empty_email_keeps_the_account_already_in_the_bundle(
+    addon: AddonFixture,
+) -> None:
+    addon.secrets.parent.mkdir(mode=0o700)
+    addon.secrets.write_text(json.dumps({"username": OTHER_EMAIL, "aas_token": "t"}))
+    addon.secrets.chmod(0o600)
+    addon.write_options(google_email="")
+    result = addon.run()
+    assert result.returncode == 0, result.stderr
+    data = json.loads(addon.secrets.read_text(encoding="utf-8"))
+    assert data == {"username": OTHER_EMAIL, "aas_token": "t"}
+
+
+def test_email_without_at_sign_stops_before_the_sign_in(addon: AddonFixture) -> None:
+    addon.write_options(google_email="owner")
+    result = addon.run()
+    assert result.returncode != 0
+    assert "leave it empty" in result.stderr
+    assert not addon.recorded(".script").exists()
+
+
 def test_prefill_adds_a_missing_username_and_keeps_other_keys(
     addon: AddonFixture,
 ) -> None:

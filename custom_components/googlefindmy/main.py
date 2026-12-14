@@ -707,6 +707,24 @@ def _report_account_switch(file_account: str, signed_in_account: str) -> None:
     )
 
 
+def _stop_in_add_on_without_account() -> None:
+    """Stop the add-on login when the account address must be typed.
+
+    The add-on has no terminal: its stdin only carries the "q" for the device
+    list, which must never become the account address. Outside the add-on this
+    returns and the prompt asks as before.
+    """
+
+    if os.environ.get("GOOGLEFINDMY_ADDON_LOGIN") != "1":
+        return
+    print(
+        "Error: the browser did not show which Google account signed in. Set the "
+        "add-on option google_email (Google account) and start the add-on again.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
 def _check_sign_in_one_account(
     data: dict[str, object],
     detected_email: str | None,
@@ -940,6 +958,7 @@ def _ensure_authenticated(
         if detected_email and _is_account_address(detected_email):
             data["username"] = detected_email
         else:
+            _stop_in_add_on_without_account()
             email = input("\nEnter your Google account email: ").strip()
             if not email:
                 print("Error: email is required.", file=sys.stderr)
