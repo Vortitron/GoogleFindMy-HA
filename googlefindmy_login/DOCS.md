@@ -81,16 +81,25 @@ The result is written to `/share/googlefindmy/secrets.json`.
 
 ### Import into the integration
 
-The first time, paste the file's content into the integration:
+The integration watches `/share/googlefindmy/secrets.json` by itself, so there
+is nothing to copy:
 
-1. Open `/share/googlefindmy/secrets.json` with the File editor add-on or
-   through the Samba share (`share/googlefindmy/secrets.json`).
-2. Copy the whole content and paste it into the field
-   **Contents of secrets.json file** when you add the integration.
+- **First account:** add the integration (**Settings → Devices & services → Add
+  integration → Google Find My Device**). The setup finds the file and offers to
+  use it.
+- **A further account** (for example a second household member): once the
+  sign-in has finished, Home Assistant shows the account as a discovered
+  integration; confirm it there.
 
-To let the integration pick up a renewed file by itself later, add
-`/share/googlefindmy/secrets.json` to the integration option
-**Additional secrets.json watch paths (one per line)**.
+After the import the integration deletes the imported copy from `/share`.
+
+Integration versions from before this behaviour need the file's content pasted:
+open `/share/googlefindmy/secrets.json` with the File editor add-on or through
+the Samba share (`share/googlefindmy/secrets.json`), copy the whole content and
+paste it into the field **Contents of secrets.json file** when you add the
+integration. There, adding `/share/googlefindmy/secrets.json` to the option
+**Additional secrets.json watch paths (one per line)** lets the integration pick
+up a renewed file by itself.
 
 ### When the add-on stops with an error
 
@@ -119,9 +128,9 @@ masked.
 The add-on is only needed for the sign-in. Afterwards:
 
 1. Stop the add-on if it is still running.
-2. Once the integration has imported the file, delete
-   `/share/googlefindmy/secrets.json` unless you use the watch path above. The
-   file holds the credentials of your Google account.
+2. Check that `/share/googlefindmy/secrets.json` is gone once the integration
+   has imported it (it deletes the imported copy itself); otherwise delete it.
+   The file holds the credentials of your Google account.
 3. Uninstall the add-on if you do not expect to sign in again soon; it frees
    about 2.5 GB. To sign in again later, install it again from the store.
 
