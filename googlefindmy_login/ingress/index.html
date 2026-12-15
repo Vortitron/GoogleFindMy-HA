@@ -5,7 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Google sign-in</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 2rem; line-height: 1.5; }
+  html, body { height: 100%; margin: 0; }
+  body { font-family: system-ui, sans-serif; line-height: 1.5; }
+  p { margin: 2rem; }
+  iframe { display: block; width: 100%; height: 100%; border: 0; }
+  @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
 </style>
 </head>
 <body>
@@ -16,6 +20,8 @@
 // from this page's own path. The password is the per-run noVNC password that
 // entrypoint.sh mints; it goes into the fragment (#), which the browser never
 // sends to a server, and noVNC reads its settings from there as well.
+// The viewer runs in a frame, so this page can say when the sign-in is over:
+// run.sh writes the result file just before the add-on stops.
 (function () {
   "use strict";
   var base = window.location.pathname.replace(/[^/]*$/, "");
@@ -30,7 +36,32 @@
       "path=" + encodeURIComponent(base.replace(/^\//, "") + "websockify"),
       "password=" + encodeURIComponent(password)
     ];
-    window.location.replace(base + "vnc.html#&" + settings.join("&"));
+    var viewer = document.createElement("iframe");
+    viewer.title = "Google sign-in";
+    viewer.allow = "clipboard-read; clipboard-write";
+    viewer.src = base + "vnc.html#&" + settings.join("&");
+    status.hidden = true;
+    document.body.appendChild(viewer);
+    viewer.addEventListener("load", function () { viewer.focus(); });
+    window.setTimeout(function () { watch(viewer); }, 2000);
+  }
+
+  function watch(viewer) {
+    fetch(base + "gfmy-result", { cache: "no-store", credentials: "same-origin" })
+      .then(function (response) { return response.ok ? response.text() : ""; })
+      .catch(function () { return ""; })
+      .then(function (result) {
+        result = result.trim();
+        if (result !== "done" && result !== "failed") {
+          window.setTimeout(function () { watch(viewer); }, 2000);
+          return;
+        }
+        viewer.remove();
+        status.hidden = false;
+        status.textContent = result === "done"
+          ? "You are signed in. Close this tab and go back to Home Assistant."
+          : "The sign-in was not completed. Close this tab and try again in Home Assistant.";
+      });
   }
 
   function attempt() {

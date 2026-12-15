@@ -52,6 +52,14 @@ http {
             add_header Cache-Control "no-store" always;
         }
 
+        # Written by run.sh when the sign-in is over: "done" or "failed".
+        location = /gfmy-result {
+            alias /tmp/gfmy-ingress/result;
+            default_type text/plain;
+            log_not_found off;
+            add_header Cache-Control "no-store" always;
+        }
+
         # noVNC files and its WebSocket, from the viewer inside this container.
         location / {
             proxy_pass @VIEWER_SCHEME@://127.0.0.1:7900;

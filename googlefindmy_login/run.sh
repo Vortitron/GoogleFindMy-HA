@@ -235,7 +235,7 @@ ingress_ok=""
 if mkdir -p -m 0700 "${INGRESS_RUN}" \
   && sed "s|@VIEWER_SCHEME@|${viewer_scheme}|g" "${INGRESS_TEMPLATE}" \
     >"${INGRESS_RUN}/nginx.conf"; then
-  rm -f "${INGRESS_RUN}/viewer-password"
+  rm -f "${INGRESS_RUN}/viewer-password" "${INGRESS_RUN}/result"
   "${NGINX}" -e stderr -c "${INGRESS_RUN}/nginx.conf" &
   ingress_ok=1
 fi
@@ -269,6 +269,14 @@ while kill -0 "${child}" 2>/dev/null; do
   rc=0
   wait "${child}" || rc=$?
 done
+
+# Tell the open page how it ended. nginx dies with this container, so wait a
+# moment: the page asks every 2 seconds. A stop from outside (143) skips that.
+if [ -n "${ingress_ok}" ] && [ "${rc}" -ne 143 ] && [ "${rc}" -ne 130 ]; then
+  if [ "${rc}" -eq 0 ]; then result="done"; else result="failed"; fi
+  printf '%s\n' "${result}" >"${INGRESS_RUN}/result" || true
+  sleep "${GFMY_ADDON_RESULT_SECONDS:-5}"
+fi
 
 if [ "${rc}" -eq 3 ]; then
   fail "The Google account signed in to Chrome differs from google_email; the sign-in was not completed."

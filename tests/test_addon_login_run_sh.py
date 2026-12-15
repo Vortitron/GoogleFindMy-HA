@@ -129,6 +129,7 @@ class AddonFixture:
             "GFMY_ADDON_NGINX": str(self.tmp / "nginx-stub"),
             "GFMY_ADDON_INGRESS_TEMPLATE": str(INGRESS_TEMPLATE),
             "GFMY_ADDON_INGRESS_RUN": str(self.tmp / "gfmy-ingress"),
+            "GFMY_ADDON_RESULT_SECONDS": "0",
             "GFMY_TEST_RECORD": str(self.record),
             "GFMY_TEST_SUDO_LOG": str(self.sudo_log),
             # Inherited values that run.sh must clear before entrypoint.sh starts.
@@ -851,6 +852,26 @@ def test_run_sh_drops_an_inherited_ingress_flag_on_failure(addon: AddonFixture) 
     env = addon.entrypoint_env()
     assert "GFMY_NOVNC_PASSWORD_FILE" not in env
     assert "GOOGLEFINDMY_NOVNC_INGRESS" not in env
+
+
+@pytest.mark.parametrize(
+    ("exit_status", "result"), [("0", "done"), ("1", "failed"), ("3", "failed")]
+)
+def test_run_sh_tells_the_open_page_how_it_ended(
+    addon: AddonFixture, exit_status: str, result: str
+) -> None:
+    finished = addon.run(GFMY_TEST_EXIT=exit_status)
+    assert finished.returncode == int(exit_status)
+    written = (addon.tmp / "gfmy-ingress" / "result").read_text(encoding="utf-8")
+    assert written == f"{result}\n"
+
+
+def test_run_sh_writes_no_result_after_a_stop(addon: AddonFixture) -> None:
+    run_dir = addon.tmp / "gfmy-ingress"
+    run_dir.mkdir(mode=0o700)
+    (run_dir / "result").write_text("done\n", encoding="utf-8")
+    assert addon.run(GFMY_TEST_EXIT="143").returncode == 143
+    assert not (run_dir / "result").exists()
 
 
 def _run_sh_text() -> str:

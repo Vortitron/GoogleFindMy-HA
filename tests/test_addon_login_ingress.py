@@ -100,6 +100,7 @@ def test_template_proxies_the_viewer_and_its_websocket() -> None:
 def test_template_serves_the_password_only_from_the_entrypoint_file() -> None:
     text = _template()
     assert "alias /tmp/gfmy-ingress/viewer-password;" in _code(text)
+    assert "alias /tmp/gfmy-ingress/result;" in _code(text)
     assert "access_log off;" in _code(text)
     assert "daemon off;" in _code(text)
 
@@ -112,6 +113,8 @@ def test_landing_page_keeps_the_password_out_of_the_query() -> None:
     assert 'base + "gfmy-viewer-password"' in page
     assert 'base + "vnc.html#&"' in page
     assert "vnc.html?" not in page
+    # The end of the sign-in is shown in this page, around the viewer.
+    assert 'base + "gfmy-result"' in page
     # Every address is relative to the ingress path of the page itself.
     assert "window.location.pathname" in page
     assert '"websockify"' in page
@@ -182,3 +185,67 @@ def test_notice_is_unchanged_without_the_flag(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("GOOGLEFINDMY_NOVNC_PASSWORD", "s3cr3t-run")
     notice = auth_flow.container_sign_in_notice(heading="h", last_step="s")
     assert "OPEN WEB UI" not in notice
+
+
+# --- unused programs of the base image ----------------------------------------------
+
+
+def _run_unused_programs_block(conf_dir: Path, tmp_path: Path) -> str:
+    """Run the block with ``sudo`` replaced and return its ``_grid_off``."""
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    start = text.index("# --- Unused programs off ---")
+    end = text.index("# --- end Unused programs off ---")
+    stub = tmp_path / "sudo"
+    stub.write_text('#!/usr/bin/env bash\nexec "$@"\n', encoding="utf-8")
+    stub.chmod(0o755)
+    return subprocess.run(
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            text[start:end] + 'printf "%s" "${_grid_off}"',
+        ],
+        env={
+            "PATH": f"{tmp_path}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "GFMY_SUPERVISOR_CONF_DIR": str(conf_dir),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    ).stdout
+
+
+def test_entrypoint_turns_off_only_the_unused_programs(tmp_path: Path) -> None:
+    conf_dir = tmp_path / "conf.d"
+    conf_dir.mkdir()
+    (conf_dir / "selenium.conf").write_text(
+        "[program:novnc]\nautostart=true\n\n"
+        "[program:selenium-standalone]\nautostart=true\nautorestart=false\n",
+        encoding="utf-8",
+    )
+    (conf_dir / "recorder.conf").write_text(
+        "[program:video-recording]\nautostart=true\nautorestart=true\n",
+        encoding="utf-8",
+    )
+    assert _run_unused_programs_block(conf_dir, tmp_path) == "1"
+    selenium = (conf_dir / "selenium.conf").read_text(encoding="utf-8")
+    assert selenium == (
+        "[program:novnc]\nautostart=true\n\n"
+        "[program:selenium-standalone]\nautostart=false\nautorestart=false\n"
+    )
+    recorder = (conf_dir / "recorder.conf").read_text(encoding="utf-8")
+    assert recorder == "[program:video-recording]\nautostart=false\nautorestart=true\n"
+
+
+def test_entrypoint_waits_for_the_grid_when_the_image_changed(tmp_path: Path) -> None:
+    conf_dir = tmp_path / "conf.d"
+    conf_dir.mkdir()
+    (conf_dir / "selenium.conf").write_text(
+        "[program:grid]\nautostart=true\n", encoding="utf-8"
+    )
+    assert _run_unused_programs_block(conf_dir, tmp_path) == ""
+    assert 'if [ -z "${_grid_off}" ] && command -v curl' in ENTRYPOINT.read_text(
+        encoding="utf-8"
+    )

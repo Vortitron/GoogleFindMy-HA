@@ -92,6 +92,20 @@
           "auth_method": "Método de autenticação"
         }
       },
+      "login_app": {
+        "title": "Iniciar sessão com o Google",
+        "description": "O Home Assistant instala a aplicação {app}, abre o início de sessão da Google num novo separador e importa o resultado. Da primeira vez, a instalação demora alguns minutos e precisa de cerca de 3 GB de espaço em disco.\n\nA Google pede para iniciar sessão duas vezes: uma para a conta e outra para a chave que desencripta as localizações. Para a segunda, tenha à mão o bloqueio de ecrã do seu telemóvel Android.",
+        "data": {
+          "remove_app": "Remover a aplicação depois"
+        },
+        "data_description": {
+          "remove_app": "A aplicação só é necessária para iniciar sessão. Desative esta opção se for adicionar outra conta a seguir."
+        }
+      },
+      "login_app_sign_in": {
+        "title": "Inicie sessão no Google",
+        "description": "O início de sessão da Google abre num novo separador. Se não abrir, [abra-o aqui]({url}). Deixe esta janela aberta: continua sozinha depois de iniciar sessão duas vezes."
+      },
       "found_local_bundle": {
         "title": "Credenciais existentes encontradas",
         "description": "Já existe um ficheiro de credenciais para {email} neste sistema:\n\n`{bundle_path}` (escrito pela última vez há {bundle_age})\n\nImporte-o agora para concluir a configuração sem iniciar sessão na Google novamente.",
@@ -176,7 +190,13 @@
       "choose_one": "Forneça exatamente um método de credencial.",
       "required": "Este campo é obrigatório.",
       "unknown": "Ocorreu um erro inesperado.",
-      "email_mismatch": "As credenciais fornecidas pertencem a uma conta Google diferente. "
+      "email_mismatch": "As credenciais fornecidas pertencem a uma conta Google diferente. ",
+      "login_app_install_failed": "Não foi possível instalar a aplicação. O motivo está no registo do Home Assistant.",
+      "login_app_start_failed": "Não foi possível iniciar a aplicação. O motivo está no registo do Home Assistant.",
+      "login_app_outdated": "A aplicação instalada é demasiado antiga e não há uma versão mais recente. Atualize-a ou desinstale-a e tente novamente.",
+      "login_app_incomplete": "O início de sessão terminou antes de estar completo. Tente novamente e conclua os dois inícios de sessão.",
+      "login_app_no_url": "O Home Assistant não sabe o seu próprio endereço. Defina-o em Definições → Sistema → Rede.",
+      "login_app_low_memory": "Só há {available_memory} MB de memória livres e o início de sessão precisa de cerca de {needed_memory} MB. O Home Assistant pode ficar lento ou deixar de responder. Pare primeiro outras aplicações ou submeta de novo para tentar mesmo assim."
     },
     "abort": {
       "already_configured": "O Encontre Meu Dispositivo do Google já está configurado.",
@@ -198,7 +218,9 @@
       "discovery_secrets_update": "Novas credenciais detectadas para {email}",
       "automatic_polling_notice_title": "Pesquisa automática de localização ativada para {device}",
       "automatic_polling_notice_phone": "Através da conta Google associada, este telemóvel só pode ser encontrado localizando-o novamente. De cada vez, o próprio telemóvel mostra uma mensagem a indicar que foi encontrado, tanto nas pesquisas automáticas como com «Localize agora». Enquanto a pesquisa automática de localização estiver ativada, essa mensagem irá, por isso, aparecer regularmente no telemóvel. Se não o pretender, desative-a novamente; «Localize agora» continua disponível.",
-      "automatic_polling_notice_tracker": "Os rastreadores destinam-se a ajudar a encontrar objetos perdidos, e não a seguir pessoas às escondidas. A Google e a Apple protegem contra isso com alertas de rastreadores desconhecidos: se um rastreador se deslocar durante algum tempo com outra pessoa sem o seu proprietário, o telemóvel dessa pessoa avisa-a, e o rastreador pode emitir um som. Para proteger contra abusos, a Google analisa, entre outras coisas, quando consulta a localização dos seus objetos. Não se sabe se pesquisas automáticas frequentes desencadeiam um alerta deste tipo; não é possível excluí-lo, mesmo que o objeto não esteja perdido. Consulte a localização apenas com a frequência de que realmente precisa e localize apenas os seus próprios objetos. Pode desativar novamente a pesquisa automática de localização a qualquer momento."
+      "automatic_polling_notice_tracker": "Os rastreadores destinam-se a ajudar a encontrar objetos perdidos, e não a seguir pessoas às escondidas. A Google e a Apple protegem contra isso com alertas de rastreadores desconhecidos: se um rastreador se deslocar durante algum tempo com outra pessoa sem o seu proprietário, o telemóvel dessa pessoa avisa-a, e o rastreador pode emitir um som. Para proteger contra abusos, a Google analisa, entre outras coisas, quando consulta a localização dos seus objetos. Não se sabe se pesquisas automáticas frequentes desencadeiam um alerta deste tipo; não é possível excluí-lo, mesmo que o objeto não esteja perdido. Consulte a localização apenas com a frequência de que realmente precisa e localize apenas os seus próprios objetos. Pode desativar novamente a pesquisa automática de localização a qualquer momento.",
+      "login_app_install": "A instalar {app}. Pode demorar alguns minutos.",
+      "login_app_start": "A iniciar {app}."
     }
   },
   "config_subentries": {

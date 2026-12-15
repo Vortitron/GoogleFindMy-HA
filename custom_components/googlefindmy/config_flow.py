@@ -196,6 +196,7 @@ from .integration_modules import (
     import_integration_api_module,
     import_integration_package,
 )
+from .login_app import LoginAppFlowMixin, login_app_supported
 from .shared_helpers import normalize_secrets_bundle
 
 _ResolveEntryEmailCallable = Callable[[ConfigEntry], tuple[str | None, str | None]]
@@ -1892,6 +1893,7 @@ def _map_api_exc_to_error_key(err: Exception) -> str:
 # ---------------------------
 _AUTH_METHOD_SECRETS = "secrets_json"
 _AUTH_METHOD_INDIVIDUAL = "individual_tokens"
+_AUTH_METHOD_LOGIN_APP = "login_app"
 
 
 def _extra_watch_paths_to_text(raw: object) -> str:
@@ -1941,6 +1943,19 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
             {
                 _AUTH_METHOD_SECRETS: "GoogleFindMyTools secrets.json",
                 # _AUTH_METHOD_INDIVIDUAL: "Manual token + email",  # Disabled: broken manual token path is intentionally hidden.
+            }
+        )
+    }
+)
+
+# Home Assistant OS and Supervised can run the login app themselves, so signing in
+# is the first choice there; everybody else keeps the form above.
+STEP_USER_WITH_LOGIN_APP_DATA_SCHEMA = vol.Schema(
+    {
+        vol.Required("auth_method", default=_AUTH_METHOD_LOGIN_APP): vol.In(
+            {
+                _AUTH_METHOD_LOGIN_APP: "Sign in with Google",
+                _AUTH_METHOD_SECRETS: "GoogleFindMyTools secrets.json",
             }
         )
     }
@@ -4138,6 +4153,7 @@ class ConfigFlow(
     _DomainAwareConfigFlow,
     _ConfigFlowMixin,
     _ContainerLoginMixin,
+    LoginAppFlowMixin,
     domain=DOMAIN,
 ):
     """Handle the initial config flow for Google Find My Device."""
@@ -4260,6 +4276,9 @@ class ConfigFlow(
         (see :func:`_async_discard_cleanup_ticket_for_flow`); those flows abort
         on purpose after a successful update.
         """
+
+        # A closed dialog must not leave the login app running.
+        self._login_app_tidy_up()
 
         discarded = self._async_discard_own_cleanup_ticket()
         if discarded:
@@ -5940,6 +5959,8 @@ class ConfigFlow(
         if user_input is not None:
             method = user_input.get("auth_method")
             _LOGGER.debug("User step: method selected = %s", method)
+            if method == _AUTH_METHOD_LOGIN_APP:
+                return await self.async_step_login_app()
             if method == _AUTH_METHOD_SECRETS:
                 return await self.async_step_secrets_json()
             if method == _AUTH_METHOD_INDIVIDUAL:
@@ -5990,7 +6011,14 @@ class ConfigFlow(
                 return preflight
 
         _LOGGER.debug("User step: presenting auth method selection form.")
-        return self.async_show_form(step_id="user", data_schema=STEP_USER_DATA_SCHEMA)
+        return self.async_show_form(
+            step_id="user",
+            data_schema=(
+                STEP_USER_WITH_LOGIN_APP_DATA_SCHEMA
+                if login_app_supported(self.hass)
+                else STEP_USER_DATA_SCHEMA
+            ),
+        )
 
     async def _async_preflight_local_bundle(
         self, existing_entries: CollIterable[ConfigEntry]

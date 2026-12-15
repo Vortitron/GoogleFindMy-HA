@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- The integration can run this app itself: **Add integration → Google Find My
+  Device → Sign in with Google** installs and starts it, opens the sign-in and
+  imports the result. Starting the app by hand works as before.
+- The page says when the sign-in is over, so you know when to close the tab.
+- The desktop is 1280x800 instead of 1920x1080, which is easier to read inside
+  Home Assistant and needs less memory.
+
 ## 0.2.1
 
 - The option `google_email` is optional. Left empty, the login uses the

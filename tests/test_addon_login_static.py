@@ -80,6 +80,7 @@ PINNED_BUILD_DIGESTS = {
     # From 0.2.0 on the digest also covers the ingress files.
     "0.2.0": "4a180b62fa96920b187108dfa629643d76dbd11a25b537679d99997d29219b44",
     "0.2.1": "dd0a7078f41f06271c0aca1d5fce2db3c67e5f5bca0ea1f95eaadb0dbd9facfc",
+    "0.3.0": "e953fd71eec71cf0f4bc26d8bcd1c8e3094eeb8daa5d2453b0f122fb982c8612",
 }
 
 # Build steps of docker-login/Dockerfile that the add-on Dockerfile repeats verbatim.

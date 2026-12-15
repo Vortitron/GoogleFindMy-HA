@@ -31,6 +31,29 @@ password. The viewer is also published on port 7900 for direct LAN access.
   helps.
 - Supported architectures: `amd64` and `aarch64`.
 
+- The sign-in runs a full Chrome. At the first sign-in page the whole app was
+  measured at about 480 MB (amd64); the second sign-in was not measured. On a
+  host that is short of memory, run the login on another computer instead.
+
+## The short way: let the integration do it
+
+With an integration version that offers it, you need none of the steps below:
+
+1. **Settings → Devices & services → Add integration → Google Find My Device →
+   Sign in with Google**.
+2. The integration adds this repository if needed, installs the app and starts
+   it. The first time this takes a while, because the app is built on your host.
+3. Home Assistant opens the sign-in. Sign in to Google there; the key vault may
+   ask you to sign in a second time. When the page says you are signed in, close
+   it and go back to the setup.
+
+The integration then imports the result, deletes the file and puts everything
+back as it was: an app it installed is uninstalled again, and an app you had
+installed keeps its options. It does not start when the host has less than 1 GB
+of memory free.
+
+The rest of this page is for starting the app by hand.
+
 ## Installation
 
 [![Open your Home Assistant instance and show the add app repository dialog with this repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBSkando%2FGoogleFindMy-HA)
@@ -74,7 +97,8 @@ The button opens your Home Assistant with this repository pre-filled. Without it
    another address, such as the Gmail website: the login waits for the result of
    the page it opened. The integration then reads the key vault, which may ask you
    to sign in a second time.
-5. When the log shows `Goodbye!`, the sign-in is complete. The add-on then
+5. When the page says you are signed in, or the log shows `Goodbye!`, the sign-in
+   is complete. The add-on then
    stops; stop it yourself if it keeps running.
 
 The result is written to `/share/googlefindmy/secrets.json`.
