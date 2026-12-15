@@ -160,7 +160,7 @@ The manifest classifies Google Find My Device as a **hub** integration. Home Ass
 
 ### <ins>Home Assistant OS and Supervised: sign in from the setup (experimental)</ins>
 
-On these installations no script and no file is needed: add the integration and choose **Sign in with Google**. It installs and runs the login app described as Option C below, opens the Google sign-in in your browser, imports the result and, unless you choose otherwise, removes the app again. It needs about 1 GB of free memory and, the first time, some patience while the app is built. If it does not work on your system, use the two parts below.
+On these installations no script and no file is needed: add the integration and choose **Sign in with Google**. It installs and runs the login app described further down, opens the Google sign-in in your browser, imports the result and, unless you choose otherwise, removes the app again. It needs about 1 GB of free memory and, the first time, some patience while the app is built. If it does not work on your system, use the two parts below.
 
 ### <ins>Authentication Part 1 (generate `secrets.json`)</ins>
 

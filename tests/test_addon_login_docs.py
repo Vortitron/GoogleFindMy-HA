@@ -17,6 +17,8 @@ from typing import Any
 
 import yaml
 
+from custom_components.googlefindmy.login_app import LOGIN_APP_REPOSITORY
+
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = ROOT / "googlefindmy_login"
 STRINGS = ROOT / "custom_components" / "googlefindmy" / "strings.json"
@@ -48,6 +50,8 @@ def test_repository_url_is_the_same_everywhere() -> None:
     assert len(option_c) == 1
     assert f"`{url}`" in option_c[0]
     assert "googlefindmy_login/DOCS.md" in option_c[0]
+    # "Sign in with Google" adds the same repository by itself.
+    assert LOGIN_APP_REPOSITORY == url
 
 
 def test_docs_name_the_output_and_the_after_use_steps() -> None:
