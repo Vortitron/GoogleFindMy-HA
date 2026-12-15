@@ -213,6 +213,10 @@ export GFMY_ARGS="${gfmy_args}"
 export GOOGLEFINDMY_LOGIN_LOCALE="${opt_locale}"
 export GFMY_KEYBOARD_LAYOUT="${opt_keyboard_layout}"
 export GFMY_KEYBOARD_FIX=1
+# The image defaults to 1920x1080. A smaller desktop costs less memory, sends less
+# through the viewer and stays readable inside the Home Assistant page.
+export SE_SCREEN_WIDTH=1280
+export SE_SCREEN_HEIGHT=800
 # Never print the bundle, never hand ownership to a host user, and let
 # entrypoint.sh derive the noVNC hardening from the bind itself.
 unset GFMY_CLEARTEXT GFMY_NOVNC_HARDEN GFMY_NOVNC_TLS \

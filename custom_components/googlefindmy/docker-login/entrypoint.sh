@@ -295,6 +295,25 @@ fi
 # the default false; an explicit value from the environment still wins. Older
 # images without recorder.conf never read it.
 export SE_VIDEO_READY_ENABLED="${SE_VIDEO_READY_ENABLED:-false}"
+
+# --- Unused programs off -------------------------------------------------------
+# The base image also starts a Selenium grid (a Java server) and a video recorder
+# with an uploader. The login uses none of them: it drives chromedriver itself.
+# On a small host (2 cores, 4 GB) their memory is missing for Chrome, and the
+# whole machine starts to thrash. autostart=false keeps a program known to
+# supervisord but does not start it. When a newer image names them differently,
+# they simply start as before.
+SUPERVISOR_CONF_DIR="${GFMY_SUPERVISOR_CONF_DIR:-/etc/supervisor/conf.d}"
+for _program in selenium-standalone video-recording video-upload; do
+  sudo sed -i "/^\[program:${_program}\]/,/^\[/s/^autostart=true/autostart=false/" \
+    "${SUPERVISOR_CONF_DIR}"/*.conf 2>/dev/null || true
+done
+_grid_off=""
+if sed -n '/^\[program:selenium-standalone\]/,/^\[/p' "${SUPERVISOR_CONF_DIR}"/*.conf 2>/dev/null \
+  | grep '^autostart=false' >/dev/null; then
+  _grid_off=1
+fi
+# --- end Unused programs off ---------------------------------------------------
 "${VENV_PATH}/bin/supervisord" --configuration /etc/supervisord.conf &
 SUPERVISOR_PID=$!
 
@@ -528,8 +547,8 @@ export GOOGLEFINDMY_CONTAINER_LOGIN
 # a hang. Wait for the grid to report ready first so the single actionable
 # instruction block from auth_flow.py is the LAST thing on screen. Bounded and
 # best-effort: on timeout (or without curl) we simply continue, and this touches
-# none of the trap/wait/signal machinery above.
-if command -v curl >/dev/null 2>&1; then
+# none of the trap/wait/signal machinery above. Skipped when the grid is off.
+if [ -z "${_grid_off}" ] && command -v curl >/dev/null 2>&1; then
   echo "[entrypoint] Waiting for the Selenium grid to finish booting..."
   for i in $(seq 1 30); do
     if curl -sf http://127.0.0.1:4444/status >/dev/null 2>&1; then
