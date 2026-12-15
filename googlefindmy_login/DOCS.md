@@ -47,10 +47,10 @@ With an integration version that offers it, you need none of the steps below:
    ask you to sign in a second time. When the page says you are signed in, close
    it and go back to the setup.
 
-The integration then imports the result, deletes the file and puts everything
-back as it was: an app it installed is uninstalled again, and an app you had
-installed keeps its options. It does not start when the host has less than 1 GB
-of memory free.
+The integration then imports the result and deletes the file. **Remove the app
+afterwards** is ticked by default and uninstalls the app; untick it to keep the
+app, for example for a second account. A kept app gets its own options back. The
+setup warns you first when the host has less than 1 GB of memory free.
 
 The rest of this page is for starting the app by hand.
 
