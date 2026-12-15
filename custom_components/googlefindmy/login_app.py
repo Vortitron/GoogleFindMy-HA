@@ -44,7 +44,7 @@ _LOGGER = logging.getLogger(__name__)
 FIELD_REMOVE_APP: Final = "remove_app"
 
 LOGIN_APP_NAME: Final = "Google Find My Device login"
-LOGIN_APP_REPOSITORY: Final = "https://github.com/BSkando/GoogleFindMy-HA"
+LOGIN_APP_REPOSITORY: Final = "https://github.com/Vortitron/GoogleFindMy-HA#trial"
 # The Supervisor puts a hash of the repository in front; a local copy has "local".
 LOGIN_APP_SLUG: Final = "googlefindmy_login"
 # First version that shows the viewer inside Home Assistant and needs no address.
