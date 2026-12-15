@@ -1755,6 +1755,36 @@ def test_webdriver_manager_fallback_failure_returns_none(
     assert chrome_driver._try_webdriver_manager_fallback() is None
 
 
+@pytest.mark.parametrize("container", [True, False])
+def test_create_driver_fits_the_window_in_the_container_only(
+    monkeypatch: pytest.MonkeyPatch, container: bool
+) -> None:
+    monkeypatch.setenv("GOOGLEFINDMY_CONTAINER_LOGIN", "1" if container else "0")
+    rects: list[dict[str, int]] = []
+    driver = SimpleNamespace(
+        execute_script=lambda _script: [1280, 780],
+        set_window_rect=lambda **rect: rects.append(rect),
+    )
+    monkeypatch.setattr(chrome_driver, "_create_driver_inner", lambda **_k: driver)
+
+    assert chrome_driver.create_driver() is driver
+    expected = [{"x": 0, "y": 0, "width": 1280, "height": 780}] if container else []
+    assert rects == expected
+
+
+def test_create_driver_survives_a_window_that_cannot_be_resized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _refuse(_script: str) -> list[int]:
+        raise RuntimeError("no window")
+
+    monkeypatch.setenv("GOOGLEFINDMY_CONTAINER_LOGIN", "1")
+    driver = SimpleNamespace(execute_script=_refuse)
+    monkeypatch.setattr(chrome_driver, "_create_driver_inner", lambda **_k: driver)
+
+    assert chrome_driver.create_driver() is driver
+
+
 # ---------------------------------------------------------------------------
 # safe_quit_driver / _quit_driver
 # ---------------------------------------------------------------------------

@@ -1142,6 +1142,21 @@ def _quit_driver(driver: WebDriver | None) -> None:
             driver.quit()
 
 
+def _fit_window_to_screen(driver: WebDriver) -> None:
+    """Make the browser window exactly as large as the container's desktop.
+
+    undetected-chromedriver always asks for a window of 1920x1080. On a smaller
+    desktop its edges, the address bar included, are outside the picture.
+    """
+    try:
+        width, height = driver.execute_script(
+            "return [screen.availWidth, screen.availHeight]"
+        )
+        driver.set_window_rect(x=0, y=0, width=width, height=height)
+    except Exception as err:  # noqa: BLE001 - a cosmetic step must not stop a login
+        LOGGER.debug("Could not fit the window to the screen: %s", err)
+
+
 def create_driver(
     chrome_path: str | None = None,
     *,
@@ -1165,11 +1180,14 @@ def create_driver(
     max_retries = 3
     for attempt in range(max_retries):
         try:
-            return _create_driver_inner(
+            driver = _create_driver_inner(
                 chrome_path=chrome_path,
                 chrome_version=chrome_version,
                 headless=headless,
             )
+            if _is_container_login():
+                _fit_window_to_screen(driver)
+            return driver
         except (PermissionError, OSError) as err:
             # WinError 32 (file in use) or WinError 183 (file already exists)
             err_str = str(err)
