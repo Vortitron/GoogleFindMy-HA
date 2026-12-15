@@ -698,6 +698,7 @@ def _stub_pgrep(
 def test_kill_existing_chrome_processes_non_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(chrome_driver.time, "sleep", lambda _s: None)
     calls, kills = _stub_pgrep(monkeypatch, [4242])
@@ -711,6 +712,7 @@ def test_kill_existing_chrome_processes_non_windows(
 def test_kill_existing_chrome_processes_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     calls: list[list[str]] = []
     monkeypatch.setattr(platform, "system", lambda: "Windows")
     monkeypatch.setattr(chrome_driver.time, "sleep", lambda _s: None)
@@ -738,6 +740,7 @@ def test_kill_existing_chrome_processes_spares_self_and_ancestors(
     shot its grandparent.
     """
 
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(chrome_driver.time, "sleep", lambda _s: None)
 
@@ -764,6 +767,33 @@ def test_kill_existing_chrome_processes_spares_self_and_ancestors(
     assert killed == [(4242, signal.SIGTERM)], (
         f"only the stranger may be signalled, got {killed}"
     )
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows", "Darwin"])
+@pytest.mark.parametrize("value", [None, "", "0", "false"])
+def test_other_chrome_processes_are_left_alone_by_default(
+    monkeypatch: pytest.MonkeyPatch, system: str, value: str | None
+) -> None:
+    """Neither the start nor the end of a login touches anybody else's Chrome."""
+    if value is None:
+        monkeypatch.delenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", raising=False)
+    else:
+        monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", value)
+    monkeypatch.delenv("GOOGLEFINDMY_CONTAINER_LOGIN", raising=False)
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(chrome_driver.time, "sleep", lambda _s: None)
+    commands, kills = _stub_pgrep(monkeypatch, [4242])
+    quit_calls: list[bool] = []
+
+    class _Driver:
+        def quit(self) -> None:
+            quit_calls.append(True)
+
+    chrome_driver._kill_existing_chrome_processes()
+    chrome_driver.safe_quit_driver(_Driver())  # type: ignore[arg-type]
+
+    assert (commands, kills) == ([], [])
+    assert quit_calls == [True]
 
 
 # ---------------------------------------------------------------------------
@@ -1474,6 +1504,7 @@ def test_kill_existing_chrome_processes_skipped_in_container(
     a sibling under supervisord, not an ancestor, so it would not be spared.
     """
 
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     monkeypatch.setenv("GOOGLEFINDMY_CONTAINER_LOGIN", "1")
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(
@@ -1494,6 +1525,7 @@ def test_safe_quit_driver_skips_force_kill_in_container(
     driver is still quit normally.
     """
 
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     monkeypatch.setenv("GOOGLEFINDMY_CONTAINER_LOGIN", "1")
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(
@@ -1771,6 +1803,7 @@ def test_safe_quit_driver_none_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_safe_quit_driver_normal_non_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     calls, kills = _stub_pgrep(monkeypatch, [4243])
 
@@ -1790,6 +1823,7 @@ def test_safe_quit_driver_normal_non_windows(
 def test_safe_quit_driver_oserror_is_handled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     monkeypatch.setattr(platform, "system", lambda: "Windows")
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -1808,6 +1842,7 @@ def test_safe_quit_driver_oserror_is_handled(
 def test_safe_quit_driver_other_exception_is_handled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace())
 
@@ -1822,6 +1857,7 @@ def test_safe_quit_driver_other_exception_is_handled(
 def test_safe_quit_driver_swallows_cleanup_subprocess_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("GOOGLEFINDMY_CLOSE_OTHER_CHROME", "1")
     monkeypatch.setattr(platform, "system", lambda: "Linux")
 
     class _Driver:

@@ -87,6 +87,8 @@ _sleep = time.sleep
 # (priority: CLI argument > environment variable > auto-detection).
 _ENV_CHROME_PATH = "GOOGLEFINDMY_CHROME_PATH"
 _ENV_CHROME_VERSION = "GOOGLEFINDMY_CHROME_VERSION"
+# Opt-in: close every running Chrome before the login starts its own.
+_ENV_CLOSE_OTHER_CHROME = "GOOGLEFINDMY_CLOSE_OTHER_CHROME"
 
 
 def _load_uc() -> Any:
@@ -486,11 +488,25 @@ def _terminate_matching_processes(pattern: str) -> int:
     return signalled
 
 
-def _kill_existing_chrome_processes() -> None:
-    """Terminate any existing Chrome processes to avoid conflicts.
+def _close_other_chrome_requested() -> bool:
+    """Return whether the user asked the login to close every running Chrome.
 
-    This helps prevent issues when Chrome is already running or has zombie processes.
+    Off by default. The login starts Chrome with a new temporary profile, so a
+    Chrome that is already running neither takes over the sign-in nor is needed
+    to be gone. The match is on the whole command line, so the cleanup also ends
+    programs that only mention Chrome in an argument.
     """
+    value = os.environ.get(_ENV_CLOSE_OTHER_CHROME, "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _kill_existing_chrome_processes() -> None:
+    """Terminate every running Chrome, if the user asked for it.
+
+    See :func:`_close_other_chrome_requested`.
+    """
+    if not _close_other_chrome_requested():
+        return
     if _is_container_login():
         # In the selenium/standalone-chrome image a broad ``pkill -f chrome``
         # kills the Grid node and collapses the noVNC/X stack (see
@@ -1112,9 +1128,12 @@ def safe_quit_driver(driver: RemoteWebDriver | None) -> None:
     except Exception as err:  # noqa: BLE001 - cleanup should not raise
         LOGGER.debug("Error during driver quit: %s", err)
     finally:
-        # Force kill any remaining processes
+        # ``driver.quit()`` ends this login's own driver and browser. Any other
+        # chromedriver belongs to somebody else and is ended only on request.
         try:
-            if _is_container_login():
+            if not _close_other_chrome_requested():
+                pass
+            elif _is_container_login():
                 # ``pkill -f chromedriver`` would also match the Selenium Grid
                 # node and tear down the shared noVNC/X stack (see
                 # _is_container_login). ``driver.quit()`` above already released
@@ -1494,7 +1513,7 @@ def _create_driver_inner(
     is resolved independently of the path so an explicit version override still
     applies when no binary path can be located.
     """
-    # Kill any existing Chrome processes to avoid conflicts
+    # Only on request; see _close_other_chrome_requested
     _kill_existing_chrome_processes()
 
     # Resolve path and version from their three independent sources. The sources

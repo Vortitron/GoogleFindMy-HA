@@ -761,38 +761,27 @@ export GOOGLEFINDMY_CHROME_PATH=/usr/bin/google-chrome
 
 Run any of the scripts with `--help` to list the available options.
 
-### The standalone login closes your other Chrome windows
+### The standalone login and your other Chrome windows
 
-**Before it starts its own browser, the standalone login terminates the Chrome
-processes it finds running.** This is deliberate, not a bug: the login has to
-drive a browser session it controls end to end, and an already running Chrome
-would otherwise capture the sign-in and keep the credentials out of reach.
+The standalone login leaves a Chrome that is already running alone. It starts its
+own browser with a new temporary profile and, at the end, closes only that one.
 
-What that means in practice:
+Older versions ended every process whose command line contained `chrome` first.
+If the login's browser does not start on your system while another Chrome is
+running, you can ask for that behaviour for one run:
 
-- **Close your Chrome windows before you run any of the helper scripts**
-  (`get_oauth_token.py`, `Auth/auth_flow.py`, `KeyBackup/shared_key_flow.py`,
-  or `main.py`). Unsaved tabs are lost as with any forced quit.
-- **Do not start a login while other automation is using Chrome** on the same
-  machine and user account (scraping jobs, kiosk displays, printing services).
-- **The match is on the whole command line, not on the program name.** The
-  cleanup uses `pgrep -f chrome`, so anything whose command line contains
-  `chrome` is terminated too — a monitoring script called
-  `chrome_metrics.py`, for example. If you run such a process, stop it or rename
-  it before a login run.
+```bash
+export GOOGLEFINDMY_CLOSE_OTHER_CHROME=1
+```
+
+- **Save your work in Chrome first.** Its windows are closed without asking.
+- **The match is on the whole command line, not on the program name.** On Linux
+  and macOS the cleanup uses `pgrep -f chrome`, so it also ends, for example, a
+  monitoring script called `chrome_metrics.py`.
 - The scripts protect their own process and its parents, so running them from a
   terminal or a test runner does not terminate that terminal.
-- Inside the provided login container the cleanup is skipped, because there it
-  would tear down the container's own browser stack.
-- **In Home Assistant this does not happen — with one exception worth knowing.**
-  No module Home Assistant loads reaches `create_driver`. The exception is the
-  interactive key-backup fallback: it is loaded dynamically and, in a Home
-  Assistant process started in the foreground of a terminal whose bundle carries
-  no shared key, it used to be able to reach the same code. That guard now
-  requires the command-line tool itself, which identifies itself through the
-  `GOOGLEFINDMY_CLI_PROCESS` marker rather than through an attached terminal.
-  Exporting that marker into a Home Assistant process puts the old behaviour
-  back — it is an opt-in for wrappers, not a lock.
+- Inside the provided login container the setting has no effect, because there the
+  cleanup would tear down the container's own browser stack.
 
 ### Standalone login refuses to start (attended terminal required)
 The desktop login opens Chrome **on your own screen** and prints a "Press Enter
