@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Entrar com o Google",
-        "description": "O Home Assistant instala o app {app}, abre o login do Google em uma nova aba e importa o resultado. Na primeira vez, são baixados cerca de 270 MB e é necessário cerca de 1 GB de espaço em disco.\n\nO Google pede para você entrar duas vezes: uma para a conta e outra para a chave que descriptografa as localizações. Para a segunda, tenha em mãos o bloqueio de tela do seu telefone Android.",
+        "description": "O Home Assistant instala o app {app}, abre o login do Google em uma nova aba e importa o resultado. Na primeira vez, são baixados cerca de 270 MB e é necessário cerca de 1 GB de espaço em disco.\n\nO Google pede para você entrar e, em seguida, o bloqueio de tela do seu telefone Android, que libera a chave que descriptografa as localizações.\n\n**Funcionam:** a senha, tocar em Sim no telefone e códigos de um app, de um SMS ou de uma lista impressa.\n**Não funcionam:** chaves de acesso e chaves de segurança. Escolha **Tentar de outro jeito** na página do Google quando ela pedir uma. Uma conta que não permite outra opção, como as do Programa Proteção Avançada do Google, não consegue entrar aqui.",
         "data": {
           "remove_app": "Remover o app depois"
         },
@@ -104,7 +104,17 @@
       },
       "login_app_sign_in": {
         "title": "Entre no Google",
-        "description": "O login do Google abre em uma nova aba. Se não abrir, [abra aqui]({url}). Deixe esta janela aberta: ela continua sozinha depois que você entrar duas vezes."
+        "description": "O login do Google abre em uma nova aba. Se não abrir ou se você a fechou, [abra aqui]({url}). Deixe esta janela aberta: ela continua sozinha depois que você entrar."
+      },
+      "login_app_resume": {
+        "title": "Concluir a configuração",
+        "description": "Você já entrou no Google como {email}, mas a configuração não foi concluída.\n\nContinue agora sem entrar de novo.",
+        "data": {
+          "use_sign_in": "Continuar com este login"
+        },
+        "data_description": {
+          "use_sign_in": "Desative para entrar de novo ou usar outra conta."
+        }
       },
       "found_local_bundle": {
         "title": "Credenciais existentes encontradas",
@@ -194,7 +204,7 @@
       "login_app_install_failed": "Não foi possível instalar o app. O motivo está no log do Home Assistant.",
       "login_app_start_failed": "Não foi possível iniciar o app. O motivo está no log do Home Assistant.",
       "login_app_outdated": "O app instalado é antigo demais e não há uma versão mais nova. Atualize ou desinstale o app e tente novamente.",
-      "login_app_incomplete": "O login terminou antes de ser concluído. Tente novamente e conclua os dois logins.",
+      "login_app_incomplete": "O login terminou antes de ser concluído. Tente novamente e continue até a página informar que você entrou.",
       "login_app_no_url": "O Home Assistant não sabe o próprio endereço. Defina-o em Configurações → Sistema → Rede.",
       "login_app_low_memory": "Só há {available_memory} MB de memória livre, e o login precisa de cerca de {needed_memory} MB. O Home Assistant pode ficar lento ou parar de responder. Pare outros apps primeiro ou envie de novo para tentar mesmo assim."
     },

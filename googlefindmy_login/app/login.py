@@ -468,6 +468,8 @@ class Login:
         self.allowed = allowed
         self.browser = Browser()
         self.opened = asyncio.Event()
+        self.user: str | None = None
+        self.fields: dict[str, Any] = {}
         self.language = "en"
         self.scale = 1.0
         self.status: dict[str, Any] = {"step": 0}
@@ -488,8 +490,18 @@ class Login:
         )
 
     def _admit(self, request: web.Request) -> None:
-        if self.allowed not in ("*", request.remote):
+        """Admit the proxy only, and only the person who opened the page first.
+
+        Home Assistant lets administrators open it; the Supervisor names the
+        person in a header that a browser cannot set itself.
+        """
+        if self.allowed != request.remote:
             raise web.HTTPForbidden
+        user = request.headers.get("X-Remote-User-Id", "")
+        if self.user is None:
+            self.user = user
+        elif self.user != user:
+            raise web.HTTPForbidden(text="Someone else is signing in right now.")
 
     async def viewer(self, request: web.Request) -> web.WebSocketResponse:
         """Connect one open page; the newest one wins."""
@@ -500,7 +512,7 @@ class Login:
         before, browser.viewer = browser.viewer, socket
         if before is not None:
             await before.close()
-        await socket.send_json(self.status)
+        await socket.send_json({**self.status, **self.fields})
         async for message in socket:
             if message.type is not WSMsgType.TEXT:
                 continue
@@ -604,7 +616,8 @@ class Login:
             pad = await self.browser.evaluate(FIND_PAD)
             if (fields, pad) != shown:
                 shown = (fields, pad)
-                await self.browser.tell(fields=fields, pad=pad)
+                self.fields = {"fields": fields, "pad": pad}
+                await self.browser.tell(**self.fields)
 
 
 async def serve(login: Login) -> int:

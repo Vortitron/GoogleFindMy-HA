@@ -328,11 +328,14 @@ class _Flow(login_app.LoginAppFlowMixin):
             raise AttributeError(name)
         return lambda **kwargs: {"result": name, **kwargs}
 
-    async def async_step_found_local_bundle(
-        self, user_input: dict[str, Any]
+    async def _async_import_local_bundle(
+        self, scan: Any, errors: dict[str, str]
     ) -> dict[str, Any]:
-        self.imported = user_input
+        self.imported = scan.bundle
         return {"result": "imported"}
+
+    async def async_step_user(self) -> dict[str, Any]:
+        return {"result": "user"}
 
 
 @pytest.fixture
@@ -438,3 +441,65 @@ async def test_closed_dialog_stops_and_removes_the_app(
     await _wait_for_tidy_up(supervisor, "uninstall")
     assert watch is not None and watch.cancelled()
     assert "stop" in supervisor.calls
+
+
+@pytest.mark.asyncio
+async def test_sign_in_survives_a_closed_tab_but_not_on_disk(
+    flow: _Flow, supervisor: FakeSupervisor, hass: SimpleNamespace
+) -> None:
+    """The file is gone at once; the next setup can still use the sign-in."""
+    await _until_sign_in(flow)
+    await asyncio.wait_for(flow._login_task, 5)  # type: ignore[arg-type]
+    assert not supervisor.share.exists()
+
+    again = _Flow(hass)
+    again._local_bundle_candidate = login_app.finished_sign_in(hass)  # type: ignore[arg-type]
+    offer: Any = await again.async_step_login_app_resume()
+    assert offer["step_id"] == "login_app_resume"
+    assert offer["description_placeholders"] == {"email": BUNDLE["username"]}
+    assert await again.async_step_login_app_resume({"use_sign_in": True}) == {
+        "result": "imported"
+    }
+    assert again.imported is not None and again.imported["aas_token"]
+
+    assert await again.async_step_login_app_resume({"use_sign_in": False}) == {
+        "result": "user"
+    }
+    assert login_app.finished_sign_in(hass) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_unfinished_sign_in_is_forgotten_after_a_while(
+    hass: SimpleNamespace, supervisor: FakeSupervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _sign_in(_run(hass, remove=True))
+    assert login_app.finished_sign_in(hass) is not None  # type: ignore[arg-type]
+    monkeypatch.setattr(login_app, "_FINISHED_SECONDS", -1)
+    assert login_app.finished_sign_in(hass) is None  # type: ignore[arg-type]
+    assert "googlefindmy_login_finished" not in hass.data
+
+
+@pytest.mark.asyncio
+async def test_a_new_setup_takes_the_app_over(
+    hass: SimpleNamespace, supervisor: FakeSupervisor
+) -> None:
+    """The window left open before must not remove the app of the new one."""
+    supervisor.reads_until_stop = 10**9
+    old, new = _run(hass, remove=True), _run(hass, remove=True)
+    await old.async_install()
+    await old.async_start()
+    waiting = asyncio.ensure_future(old.async_wait_for_bundle())
+    await asyncio.sleep(0)
+
+    await new.async_install()
+    with pytest.raises(login_app.LoginAppError):
+        await asyncio.wait_for(waiting, 5)
+    await old.async_close()
+    assert "uninstall" not in supervisor.calls
+
+    supervisor.reads_until_stop = 3
+    await new.async_start()
+    await new.async_wait_for_bundle()
+    await new.async_close()
+    assert supervisor.calls[-2] == "uninstall"
+    assert supervisor.calls[-1].startswith("remove ")  # the old run had added it

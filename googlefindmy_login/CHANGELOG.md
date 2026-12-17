@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.4
+
+- Only the person who opened the sign-in can see and use it until it is over.
+- The page warns when Home Assistant is open over `http://`.
+- A sign-in tab that was closed and opened again goes on where it was, with the
+  keyboard on phones as well.
+
+## 0.4.0 to 0.4.3
+
+- A new, small app: one Chromium without a desktop, shown on a page of its own.
+  About 270 MB to download instead of a build of about 3 GB on your host, and no
+  noVNC, port or password.
+- Works on a phone, with the phone's own keyboard and for screen lock patterns.
+- Usually one Google sign-in instead of two.
+- Requests for a passkey or security key are declined, so that Google offers
+  another way.
+- The options of the old app are gone.
+
 ## 0.3.0
 
 - The integration can run this app itself: **Add integration → Google Find My

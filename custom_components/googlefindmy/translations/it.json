@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Accedi con Google",
-        "description": "Home Assistant installa l'app {app}, apre l'accesso di Google in una nuova scheda e importa il risultato. La prima volta vengono scaricati circa 270 MB e serve circa 1 GB di spazio su disco.\n\nGoogle chiede di accedere due volte: una per l'account e una per la chiave che decifra le posizioni. Per la seconda tieni a portata di mano il blocco schermo del tuo telefono Android.",
+        "description": "Home Assistant installa l'app {app}, apre l'accesso di Google in una nuova scheda e importa il risultato. La prima volta vengono scaricati circa 270 MB e serve circa 1 GB di spazio su disco.\n\nGoogle chiede di accedere e poi il blocco schermo del tuo telefono Android, che sblocca la chiave che decifra le posizioni.\n\n**Funzionano:** la password, il tocco su Sì sul telefono e i codici di un'app, di un SMS o di un elenco stampato.\n**Non funzionano:** le passkey e i token di sicurezza. Scegli **Prova un altro metodo** nella pagina di Google quando ne chiede uno. Un account che non consente altro, come quelli nel programma di protezione avanzata di Google, non può accedere qui.",
         "data": {
           "remove_app": "Rimuovi l'app al termine"
         },
@@ -104,7 +104,17 @@
       },
       "login_app_sign_in": {
         "title": "Accedi a Google",
-        "description": "L'accesso di Google si apre in una nuova scheda. Se non si apre, [aprilo qui]({url}). Lascia aperta questa finestra: prosegue da sola dopo che hai effettuato i due accessi."
+        "description": "L'accesso di Google si apre in una nuova scheda. Se non si apre o se l'hai chiusa, [aprilo qui]({url}). Lascia aperta questa finestra: prosegue da sola dopo che hai effettuato l'accesso."
+      },
+      "login_app_resume": {
+        "title": "Completa la configurazione",
+        "description": "Hai già effettuato l'accesso a Google come {email}, ma la configurazione non è stata completata.\n\nContinua ora senza accedere di nuovo.",
+        "data": {
+          "use_sign_in": "Continua con questo accesso"
+        },
+        "data_description": {
+          "use_sign_in": "Disattiva questa opzione per accedere di nuovo o usare un altro account."
+        }
       },
       "found_local_bundle": {
         "title": "Trovate credenziali esistenti",
@@ -194,7 +204,7 @@
       "login_app_install_failed": "Non è stato possibile installare l'app. Il motivo è nel registro di Home Assistant.",
       "login_app_start_failed": "Non è stato possibile avviare l'app. Il motivo è nel registro di Home Assistant.",
       "login_app_outdated": "L'app installata è troppo vecchia e non è disponibile una versione più recente. Aggiornala o disinstallala, poi riprova.",
-      "login_app_incomplete": "L'accesso è terminato prima di essere completo. Riprova e completa entrambi gli accessi.",
+      "login_app_incomplete": "L'accesso è terminato prima di essere completo. Riprova e prosegui finché la pagina non dice che hai effettuato l'accesso.",
       "login_app_no_url": "Home Assistant non conosce il proprio indirizzo. Impostalo in Impostazioni → Sistema → Rete.",
       "login_app_low_memory": "Sono liberi solo {available_memory} MB di memoria e l'accesso ne richiede circa {needed_memory}. Home Assistant potrebbe rallentare o non rispondere più. Ferma prima altre app, oppure invia di nuovo per provare comunque."
     },

@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Zaloguj się przez Google",
-        "description": "Home Assistant zainstaluje aplikację {app}, otworzy logowanie Google w nowej karcie i zaimportuje wynik. Za pierwszym razem pobieranych jest około 270 MB i potrzeba około 1 GB miejsca na dysku.\n\nGoogle prosi o zalogowanie dwa razy: raz do konta i raz po klucz, który odszyfrowuje lokalizacje. Do drugiego logowania przygotuj blokadę ekranu swojego telefonu z Androidem.",
+        "description": "Home Assistant zainstaluje aplikację {app}, otworzy logowanie Google w nowej karcie i zaimportuje wynik. Za pierwszym razem pobieranych jest około 270 MB i potrzeba około 1 GB miejsca na dysku.\n\nGoogle prosi o zalogowanie, a potem o blokadę ekranu telefonu z Androidem, która udostępnia klucz odszyfrowujący lokalizacje.\n\n**Działa:** hasło, dotknięcie „Tak” na telefonie oraz kody z aplikacji, SMS-a lub wydrukowanej listy.\n**Nie działa:** klucze dostępu i klucze bezpieczeństwa. Gdy strona Google o nie poprosi, wybierz **Spróbuj innego sposobu**. Konto, które nie dopuszcza niczego innego, na przykład w Programie ochrony zaawansowanej Google, nie może się tu zalogować.",
         "data": {
           "remove_app": "Usuń aplikację po zakończeniu"
         },
@@ -104,7 +104,17 @@
       },
       "login_app_sign_in": {
         "title": "Zaloguj się do Google",
-        "description": "Logowanie Google otworzy się w nowej karcie. Jeśli nie, [otwórz je tutaj]({url}). Zostaw to okno otwarte: przejdzie dalej samo, gdy zalogujesz się dwa razy."
+        "description": "Logowanie Google otworzy się w nowej karcie. Jeśli nie albo jeśli ją zamknięto, [otwórz je tutaj]({url}). Zostaw to okno otwarte: przejdzie dalej samo po zalogowaniu."
+      },
+      "login_app_resume": {
+        "title": "Dokończ konfigurację",
+        "description": "Zalogowano już do Google jako {email}, ale konfiguracja nie została dokończona.\n\nKontynuuj teraz bez ponownego logowania.",
+        "data": {
+          "use_sign_in": "Kontynuuj z tym logowaniem"
+        },
+        "data_description": {
+          "use_sign_in": "Wyłącz, aby zalogować się ponownie lub użyć innego konta."
+        }
       },
       "found_local_bundle": {
         "title": "Znaleziono istniejące poświadczenia",
@@ -194,7 +204,7 @@
       "login_app_install_failed": "Nie udało się zainstalować aplikacji. Przyczyna jest w dzienniku Home Assistant.",
       "login_app_start_failed": "Nie udało się uruchomić aplikacji. Przyczyna jest w dzienniku Home Assistant.",
       "login_app_outdated": "Zainstalowana aplikacja jest zbyt stara, a nowszej wersji nie ma. Zaktualizuj ją lub odinstaluj i spróbuj ponownie.",
-      "login_app_incomplete": "Logowanie zakończyło się, zanim było kompletne. Spróbuj ponownie i dokończ oba logowania.",
+      "login_app_incomplete": "Logowanie zakończyło się, zanim było kompletne. Spróbuj ponownie i kontynuuj, aż strona poinformuje o zalogowaniu.",
       "login_app_no_url": "Home Assistant nie zna własnego adresu. Ustaw go w Ustawienia → System → Sieć.",
       "login_app_low_memory": "Wolne jest tylko {available_memory} MB pamięci, a logowanie potrzebuje około {needed_memory} MB. Home Assistant może zwolnić lub przestać odpowiadać. Najpierw zatrzymaj inne aplikacje albo wyślij formularz ponownie, aby mimo to spróbować."
     },

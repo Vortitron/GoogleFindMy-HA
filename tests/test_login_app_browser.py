@@ -212,7 +212,7 @@ async def _sign_in(
             await user.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
 
     async def scrolled() -> bool:
-        return float(await login.browser.evaluate("scrollY")) > 30
+        return float(await login.browser.evaluate("scrollY")) > 99
 
     try:
         await user.start("en-GB")
@@ -232,7 +232,7 @@ async def _sign_in(
         await fields(2)
 
         async def passkey_hint() -> bool:
-            return "choose another way" in await text()
+            return "try another way" in await text()
 
         await _until(passkey_hint, "passkey hint")
         assert await login.browser.evaluate("document.title") == (
@@ -260,6 +260,9 @@ async def _sign_in(
             return "Step 2 of 2" in await text()
 
         await _until(second_step, "step 2")
+        if pattern == "touch":  # a page opened anew goes on where it was
+            await user.send("Page.reload")
+            await asyncio.sleep(1)
         if pattern:
             await _until(lambda: user.evaluate("pad !== null && !!pad"), "the pad")
             await asyncio.sleep(0.5)
@@ -315,6 +318,26 @@ async def test_second_sign_in_without_a_link(
 async def test_pattern_lock(tmp_path: Path, socket_enabled: None, pattern: str) -> None:
     """A screen lock pattern can be drawn with the mouse and with a finger."""
     _check(await _sign_in(tmp_path, pattern=pattern))
+
+
+async def test_only_the_person_who_started_is_admitted(socket_enabled: None) -> None:
+    """Another administrator cannot look in, and nothing but the proxy can."""
+    test_utils = pytest.importorskip("aiohttp.test_utils")
+    module = _load()
+    login = module.Login(allowed="127.0.0.1")
+    app = aiohttp_web.Application()
+    app.add_routes([aiohttp_web.get("/", login.index)])
+    async with test_utils.TestClient(test_utils.TestServer(app)) as client:
+
+        async def status(user: str) -> int:
+            answer = await client.get("/", headers={"X-Remote-User-Id": user})
+            return int(answer.status)
+
+        assert await status("ann") == 200
+        assert await status("bob") == 403
+        assert await status("ann") == 200
+        login.allowed = module.INGRESS_PROXY
+        assert await status("ann") == 403
 
 
 def test_answers_without_a_usable_key() -> None:

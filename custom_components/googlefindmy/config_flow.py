@@ -196,7 +196,12 @@ from .integration_modules import (
     import_integration_api_module,
     import_integration_package,
 )
-from .login_app import LoginAppFlowMixin, login_app_supported
+from .login_app import (
+    LoginAppFlowMixin,
+    finished_sign_in,
+    forget_finished_sign_in,
+    login_app_supported,
+)
 from .shared_helpers import normalize_secrets_bundle
 
 _ResolveEntryEmailCallable = Callable[[ConfigEntry], tuple[str | None, str | None]]
@@ -6065,6 +6070,21 @@ class ConfigFlow(
         # discovery imports config_flow.
         from . import discovery as discovery_module
 
+        configured_ids = {
+            unique_id
+            for entry in existing_entries
+            if isinstance(unique_id := getattr(entry, "unique_id", None), str)
+            and unique_id
+        }
+
+        # "Sign in with Google" was finished, but its setup was not.
+        finished = finished_sign_in(self.hass)
+        if finished is not None and (
+            unique_account_id(normalize_email(finished[1].email)) not in configured_ids
+        ):
+            self._local_bundle_candidate = finished
+            return await self.async_step_login_app_resume()
+
         def _scan() -> list[tuple[Path, _SecretsScanResult]]:
             return discovery_module.scan_secrets_bundles(
                 discovery_module._default_watch_paths()
@@ -6078,13 +6098,6 @@ class ConfigFlow(
 
         if not scanned:
             return None
-
-        configured_ids = {
-            unique_id
-            for entry in existing_entries
-            if isinstance(unique_id := getattr(entry, "unique_id", None), str)
-            and unique_id
-        }
 
         for path, scan in scanned:
             account_id = unique_account_id(normalize_email(scan.email))
@@ -6644,6 +6657,7 @@ class ConfigFlow(
             # ``found_local_bundle`` is deleted from disk only after the entry
             # has been observed in storage (two-phase delete, F4/P2).
             self._async_stage_local_bundle_cleanup()
+            forget_finished_sign_in(getattr(self, "hass", None))
             if self._confirmed_discovery_payload is not None:
                 # A confirmed discovery card becomes an entry here, on the
                 # submit of the device selection, so the bundle it consumed is

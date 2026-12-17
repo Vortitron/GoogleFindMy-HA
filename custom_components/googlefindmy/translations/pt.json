@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Iniciar sessão com o Google",
-        "description": "O Home Assistant instala a aplicação {app}, abre o início de sessão da Google num novo separador e importa o resultado. Da primeira vez, são transferidos cerca de 270 MB e é necessário cerca de 1 GB de espaço em disco.\n\nA Google pede para iniciar sessão duas vezes: uma para a conta e outra para a chave que desencripta as localizações. Para a segunda, tenha à mão o bloqueio de ecrã do seu telemóvel Android.",
+        "description": "O Home Assistant instala a aplicação {app}, abre o início de sessão da Google num novo separador e importa o resultado. Da primeira vez, são transferidos cerca de 270 MB e é necessário cerca de 1 GB de espaço em disco.\n\nA Google pede para iniciar sessão e, em seguida, o bloqueio de ecrã do seu telemóvel Android, que liberta a chave que desencripta as localizações.\n\n**Funcionam:** a palavra-passe, tocar em Sim no telemóvel e códigos de uma aplicação, de um SMS ou de uma lista impressa.\n**Não funcionam:** chaves de acesso e chaves de segurança. Escolha **Tentar de outra forma** na página da Google quando esta pedir uma. Uma conta que não permita mais nada, como as do Programa de Proteção Avançada da Google, não pode iniciar sessão aqui.",
         "data": {
           "remove_app": "Remover a aplicação depois"
         },
@@ -104,7 +104,17 @@
       },
       "login_app_sign_in": {
         "title": "Inicie sessão no Google",
-        "description": "O início de sessão da Google abre num novo separador. Se não abrir, [abra-o aqui]({url}). Deixe esta janela aberta: continua sozinha depois de iniciar sessão duas vezes."
+        "description": "O início de sessão da Google abre num novo separador. Se não abrir ou se o fechou, [abra-o aqui]({url}). Deixe esta janela aberta: continua sozinha depois de iniciar sessão."
+      },
+      "login_app_resume": {
+        "title": "Concluir a configuração",
+        "description": "Já iniciou sessão na Google como {email}, mas a configuração não foi concluída.\n\nContinue agora sem iniciar sessão novamente.",
+        "data": {
+          "use_sign_in": "Continuar com este início de sessão"
+        },
+        "data_description": {
+          "use_sign_in": "Desative para iniciar sessão novamente ou usar outra conta."
+        }
       },
       "found_local_bundle": {
         "title": "Credenciais existentes encontradas",
@@ -194,7 +204,7 @@
       "login_app_install_failed": "Não foi possível instalar a aplicação. O motivo está no registo do Home Assistant.",
       "login_app_start_failed": "Não foi possível iniciar a aplicação. O motivo está no registo do Home Assistant.",
       "login_app_outdated": "A aplicação instalada é demasiado antiga e não há uma versão mais recente. Atualize-a ou desinstale-a e tente novamente.",
-      "login_app_incomplete": "O início de sessão terminou antes de estar completo. Tente novamente e conclua os dois inícios de sessão.",
+      "login_app_incomplete": "O início de sessão terminou antes de estar completo. Tente novamente e continue até a página indicar que tem sessão iniciada.",
       "login_app_no_url": "O Home Assistant não sabe o seu próprio endereço. Defina-o em Definições → Sistema → Rede.",
       "login_app_low_memory": "Só há {available_memory} MB de memória livres e o início de sessão precisa de cerca de {needed_memory} MB. O Home Assistant pode ficar lento ou deixar de responder. Pare primeiro outras aplicações ou submeta de novo para tentar mesmo assim."
     },

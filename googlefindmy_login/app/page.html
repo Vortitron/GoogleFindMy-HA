@@ -10,11 +10,13 @@
   main { flex: 1; position: relative; overflow: hidden; }
   img { position: absolute; left: 50%; top: 0; transform: translateX(-50%); touch-action: none; user-select: none; }
   #keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; border: 0; padding: 0; opacity: 0; font-size: 16px; }
+  #open { margin: 0; padding: 8px 16px; background: #fbbc04; color: #202124; font-size: 14px; }
   #note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 12px; padding: 24px; background: Canvas; }
   #note[hidden] { display: none; }
   #note input, #note button { font: inherit; padding: 10px; }
 </style>
 <header id="step" role="status">Starting…</header>
+<p id="open" hidden>Home Assistant is open over http, so nothing you type here is encrypted on your network. Sign in only on a network you trust.</p>
 <main>
   <img id="view" alt="Google's sign-in page" draggable="false" hidden>
   <input id="keys" aria-label="Type into Google's page" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
@@ -58,7 +60,7 @@ function connect() {
     if (message.fields) ({fields, pad} = message);
     if ("step" in message) $("step").textContent = steps[message.step];
     if (message.ask_address) askAddress();
-    if (message.passkey) $("step").textContent = "No passkeys here: choose another way";
+    if (message.passkey) $("step").textContent = "Security keys don't work here: try another way";
     if (message.done || message.failed) {
       over = true;
       $("step").textContent = message.done ? "Signed in" : "Not signed in";
@@ -129,6 +131,7 @@ keys.oninput = event => {
 keys.addEventListener("compositionend", () => { const text = keys.value.replace(/^ /, ""); if (text) send({text}); reset(); });
 document.addEventListener("keydown", () => { if (note.hidden && document.activeElement !== keys) keys.focus({preventScroll: true}); }, true);
 
+$("open").hidden = isSecureContext;
 new ResizeObserver(resize).observe(main);
 connect();
 </script>

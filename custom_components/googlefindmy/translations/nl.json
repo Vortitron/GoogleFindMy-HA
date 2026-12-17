@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Inloggen met Google",
-        "description": "Home Assistant installeert de app {app}, opent de Google-login in een nieuw tabblad en importeert het resultaat. De eerste keer wordt ongeveer 270 MB gedownload en is er ongeveer 1 GB schijfruimte nodig.\n\nGoogle vraagt twee keer om in te loggen: één keer voor het account en één keer voor de sleutel die locaties ontsleutelt. Houd voor de tweede keer de schermvergrendeling van je Android-telefoon bij de hand.",
+        "description": "Home Assistant installeert de app {app}, opent de Google-login in een nieuw tabblad en importeert het resultaat. De eerste keer wordt ongeveer 270 MB gedownload en is er ongeveer 1 GB schijfruimte nodig.\n\nGoogle vraagt om in te loggen en daarna om de schermvergrendeling van je Android-telefoon; die geeft de sleutel vrij die locaties ontsleutelt.\n\n**Dit werkt:** je wachtwoord, op Ja tikken op je telefoon, en codes uit een app, een sms of een geprinte lijst.\n**Dit werkt niet:** passkeys en beveiligingssleutels. Kies **Probeer een andere manier** op de pagina van Google als daarom wordt gevraagd. Een account dat niets anders toestaat, zoals in het programma Geavanceerde beveiliging van Google, kan hier niet inloggen.",
         "data": {
           "remove_app": "App daarna verwijderen"
         },
@@ -104,7 +104,17 @@
       },
       "login_app_sign_in": {
         "title": "Log in bij Google",
-        "description": "De Google-login opent in een nieuw tabblad. Gebeurt dat niet, [open die dan hier]({url}). Laat dit venster open: het gaat vanzelf verder zodra je twee keer bent ingelogd."
+        "description": "De Google-login opent in een nieuw tabblad. Gebeurt dat niet of heb je het gesloten, [open die dan hier]({url}). Laat dit venster open: het gaat vanzelf verder zodra je bent ingelogd."
+      },
+      "login_app_resume": {
+        "title": "Installatie afronden",
+        "description": "Je bent al bij Google ingelogd als {email}, maar de installatie is niet afgerond.\n\nGa nu verder zonder opnieuw in te loggen.",
+        "data": {
+          "use_sign_in": "Doorgaan met deze login"
+        },
+        "data_description": {
+          "use_sign_in": "Zet dit uit om opnieuw in te loggen of een ander account te gebruiken."
+        }
       },
       "found_local_bundle": {
         "title": "Bestaande inloggegevens gevonden",
@@ -194,7 +204,7 @@
       "login_app_install_failed": "De app kon niet worden geïnstalleerd. De reden staat in het logboek van Home Assistant.",
       "login_app_start_failed": "De app kon niet worden gestart. De reden staat in het logboek van Home Assistant.",
       "login_app_outdated": "De geïnstalleerde app is hiervoor te oud en er is geen nieuwere versie. Werk de app bij of verwijder die en probeer het opnieuw.",
-      "login_app_incomplete": "Het inloggen stopte voordat het klaar was. Probeer het opnieuw en rond beide keren inloggen af.",
+      "login_app_incomplete": "Het inloggen stopte voordat het klaar was. Probeer het opnieuw en ga door tot de pagina meldt dat je bent ingelogd.",
       "login_app_no_url": "Home Assistant kent zijn eigen adres niet. Stel het in via Instellingen → Systeem → Netwerk.",
       "login_app_low_memory": "Er is maar {available_memory} MB geheugen vrij en inloggen heeft ongeveer {needed_memory} MB nodig. Home Assistant kan traag worden of niet meer reageren. Stop eerst andere apps, of verstuur opnieuw om het toch te proberen."
     },

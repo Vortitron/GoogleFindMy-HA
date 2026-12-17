@@ -8,7 +8,8 @@ viewer and an import. This module does those steps from "Add integration":
 1. find the app in the store, adding its repository when no repository has it,
 2. install or update it, and start it for a fresh sign-in,
 3. send the user to the app's page, where Google's sign-in opens,
-4. wait until the app has stopped, then read the bundle it wrote to ``/share``,
+4. wait until the app has stopped, then take the bundle it wrote to ``/share``:
+   it is read and deleted at once, and kept in memory until it is imported,
 5. put the app back as it was, or remove it again when the user asked for that.
 
 Importing the bundle stays with the config flow's existing path for bundles found
@@ -43,13 +44,14 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 FIELD_REMOVE_APP: Final = "remove_app"
+FIELD_USE_SIGN_IN: Final = "use_sign_in"
 
 LOGIN_APP_NAME: Final = "Google Find My Device login"
 LOGIN_APP_REPOSITORY: Final = "https://github.com/Vortitron/GoogleFindMy-HA#trial"
 # The Supervisor puts a hash of the repository in front; a local copy has "local".
 LOGIN_APP_SLUG: Final = "googlefindmy_login"
 # First version without a remote desktop.
-LOGIN_APP_MIN_VERSION: Final = "0.4.1"
+LOGIN_APP_MIN_VERSION: Final = "0.4.4"
 
 # Below this, Chromium can push a small host into swapping. Measured in the app:
 # about 320 MB at the first sign-in page; the pages after it need more.
@@ -61,6 +63,14 @@ _STOPPED_READS: Final = 2
 _START_GRACE_SECONDS: Final = 60.0
 # The app gives up earlier on its own; this only ends a run that hangs.
 _LOGIN_TIMEOUT_SECONDS: Final = 30 * 60
+# How long a sign-in whose setup was not finished can still be used.
+_FINISHED_SECONDS: Final = 60 * 60
+
+# The run that owns the app, the lock for changing the app, and the last sign-in
+# that no entry was created from yet. In memory only.
+_DATA_OWNER: Final = "googlefindmy_login_owner"
+_DATA_LOCK: Final = "googlefindmy_login_lock"
+_DATA_FINISHED: Final = "googlefindmy_login_finished"
 
 
 class LoginAppError(HomeAssistantError):  # type: ignore[misc]
@@ -122,6 +132,27 @@ def app_page_path(hass: HomeAssistant, slug: str) -> str:
     return f"/hassio/ingress/{slug}"
 
 
+def finished_sign_in(hass: HomeAssistant) -> tuple[Path, _SecretsScanResult] | None:
+    """Return a sign-in whose setup was not finished, for example a closed tab."""
+    data = getattr(hass, "data", None)
+    found = data.get(_DATA_FINISHED) if isinstance(data, dict) else None
+    if found is None:
+        return None
+    bundle, finished_at = found
+    if time.monotonic() - finished_at > _FINISHED_SECONDS:
+        forget_finished_sign_in(hass)
+        return None
+    return bundle  # type: ignore[no-any-return]
+
+
+@callback  # type: ignore[untyped-decorator]
+def forget_finished_sign_in(hass: HomeAssistant | None) -> None:
+    """Drop the kept sign-in: it was imported, declined or is too old."""
+    data = getattr(hass, "data", None)
+    if isinstance(data, dict):
+        data.pop(_DATA_FINISHED, None)
+
+
 def _version_is_current(version: str | None) -> bool:
     """Return whether the installed app has what the flow relies on."""
     from awesomeversion import (  # noqa: PLC0415
@@ -163,6 +194,27 @@ class LoginAppRun:
 
     async def async_install(self) -> None:
         """Make sure a current version of the app is installed."""
+        # From here on the app belongs to this run. An earlier one, for example of
+        # a setup window that is still open, gives up and leaves the app alone.
+        before = self._hass.data.get(_DATA_OWNER)
+        self._hass.data[_DATA_OWNER] = self
+        async with self._lock:
+            if before is not None:
+                self._repository_added = before._repository_added
+                self._options_before = before._options_before
+            await self._async_install_current()
+
+    @property
+    def _lock(self) -> asyncio.Lock:
+        lock: asyncio.Lock = self._hass.data.setdefault(_DATA_LOCK, asyncio.Lock())
+        return lock
+
+    @property
+    def _replaced(self) -> bool:
+        """Return whether a newer run has taken the app over."""
+        return self._hass.data.get(_DATA_OWNER) is not self
+
+    async def _async_install_current(self) -> None:
         from homeassistant.components.hassio import (  # noqa: PLC0415
             AddonError,
             AddonManager,
@@ -197,7 +249,7 @@ class LoginAppRun:
         """
         unsubscribe: list[Callable[[], None]] = []
 
-        @callback
+        @callback  # type: ignore[untyped-decorator]
         def _changed(job: Any) -> None:
             if self._on_progress is not None and not job.done:
                 self._on_progress(min(max(job.progress / 100, 0.0), 1.0))
@@ -293,10 +345,12 @@ class LoginAppRun:
             raise LoginAppError("login_app_start_failed", str(err)) from err
 
     async def async_wait_for_bundle(self) -> None:
-        """Wait until the app has stopped, then read the bundle it wrote.
+        """Wait until the app has stopped, then take the bundle it wrote.
 
-        The app writes the file in stages, so a bundle is only read once the run
-        is over. It must be newer than the start and carry the shared key.
+        A bundle is only read once the run is over. It must be newer than the
+        start and carry the shared key. ``/share`` is open to other apps, network
+        shares and backups, so the file does not stay there: from here on the
+        sign-in is in memory, also for a setup that is started anew.
         """
         from homeassistant.components.hassio import (  # noqa: PLC0415
             AddonError,
@@ -311,6 +365,8 @@ class LoginAppRun:
         stopped_reads = 0
         while stopped_reads < _STOPPED_READS:
             await asyncio.sleep(_POLL_SECONDS)
+            if self._replaced:
+                raise LoginAppError("login_app_incomplete", "a newer sign-in started")
             waited = time.monotonic() - begun
             if waited > _LOGIN_TIMEOUT_SECONDS:
                 raise LoginAppError("login_app_incomplete", "the sign-in timed out")
@@ -325,14 +381,18 @@ class LoginAppRun:
             elif was_running or waited > _START_GRACE_SECONDS:
                 stopped_reads += 1
 
-        self.bundle = await self._hass.async_add_executor_job(self._read_bundle)
+        self.bundle = await self._hass.async_add_executor_job(self._take_bundle)
         if self.bundle is None:
             raise LoginAppError(
                 "login_app_incomplete", "the app stopped without a complete sign-in"
             )
+        self._hass.data[_DATA_FINISHED] = (self.bundle, time.monotonic())
+        asyncio.get_running_loop().call_later(
+            _FINISHED_SECONDS + 1, finished_sign_in, self._hass
+        )
 
-    def _read_bundle(self) -> tuple[Path, _SecretsScanResult] | None:
-        """Read the bundle of this run. Blocking."""
+    def _take_bundle(self) -> tuple[Path, _SecretsScanResult] | None:
+        """Read the bundle of this run and delete the file. Blocking."""
         # discovery imports config_flow, which imports this module.
         from .discovery import (  # noqa: PLC0415
             _default_addon_share_path,
@@ -347,10 +407,24 @@ class LoginAppRun:
         shared_key = scan.bundle.get("shared_key")
         if not isinstance(shared_key, str) or not shared_key.strip():
             return None
+        try:
+            path.unlink()
+        except OSError as err:
+            _LOGGER.warning("Delete %s by hand: %s", path, type(err).__name__)
         return path, scan
 
     async def async_close(self) -> None:
         """Stop the app and put it back, or remove it. Never raises."""
+        if self._closed:
+            return
+        self._closed = True
+        async with self._lock:
+            if self._replaced:
+                return
+            await self._async_put_back()
+            self._hass.data.pop(_DATA_OWNER, None)
+
+    async def _async_put_back(self) -> None:
         from aiohasupervisor import SupervisorError  # noqa: PLC0415
         from homeassistant.components.hassio import (  # noqa: PLC0415
             AddonError,
@@ -358,9 +432,6 @@ class LoginAppRun:
             get_supervisor_client,
         )
 
-        if self._closed:
-            return
-        self._closed = True
         manager = self._manager
         if manager is None:
             return
@@ -546,8 +617,32 @@ class LoginAppFlowMixin:
         if bundle is None:
             return await self.async_step_login_app()
         flow._local_bundle_candidate = bundle
-        result: FlowResult = await flow.async_step_found_local_bundle(
-            {"use_found_bundle": True}
+        return await self.async_step_login_app_resume({FIELD_USE_SIGN_IN: True})
+
+    async def async_step_login_app_resume(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Import a finished sign-in, or offer one whose setup was not finished."""
+        flow: Any = self
+        scan = flow._local_bundle_candidate[1]
+        errors: dict[str, str] = {}
+        result: FlowResult | None
+        if user_input is not None:
+            if not user_input.get(FIELD_USE_SIGN_IN, False):
+                flow._local_bundle_candidate = None
+                forget_finished_sign_in(self.hass)
+                result = await flow.async_step_user()
+                return result
+            result = await flow._async_import_local_bundle(scan, errors)
+            if result is not None:
+                return result
+        result = flow.async_show_form(
+            step_id="login_app_resume",
+            data_schema=vol.Schema(
+                {vol.Required(FIELD_USE_SIGN_IN, default=True): bool}
+            ),
+            errors=errors,
+            description_placeholders={"email": scan.email},
         )
         return result
 

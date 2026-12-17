@@ -645,8 +645,8 @@ async def test_default_watch_paths_include_container_data_default() -> None:
 async def test_default_watch_paths_include_the_login_add_on_output() -> None:
     """The login add-on's output is watched without any option.
 
-    The add-on ``googlefindmy_login`` writes ``/share/googlefindmy/secrets.json``
-    (pinned by ``tests/test_addon_login_docs.py``); Home Assistant OS maps
+    The add-on ``googlefindmy_login`` writes ``/share/googlefindmy/secrets.json``;
+    Home Assistant OS maps
     ``/share`` into Home Assistant at the same path. Declared ``async`` for the
     module-level asyncio mark, like the test above.
     """

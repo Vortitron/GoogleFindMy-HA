@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Iniciar sesión con Google",
-        "description": "Home Assistant instala la aplicación {app}, abre el inicio de sesión de Google en una pestaña nueva e importa el resultado. La primera vez se descargan unos 270 MB y se necesita alrededor de 1 GB de espacio en disco.\n\nGoogle pide iniciar sesión dos veces: una para la cuenta y otra para la clave que descifra las ubicaciones. Para la segunda, ten a mano el bloqueo de pantalla de tu teléfono Android.",
+        "description": "Home Assistant instala la aplicación {app}, abre el inicio de sesión de Google en una pestaña nueva e importa el resultado. La primera vez se descargan unos 270 MB y se necesita alrededor de 1 GB de espacio en disco.\n\nGoogle te pide iniciar sesión y después el bloqueo de pantalla de tu teléfono Android, que libera la clave que descifra las ubicaciones.\n\n**Funciona:** la contraseña, pulsar Sí en el teléfono y los códigos de una aplicación, de un SMS o de una lista impresa.\n**No funciona:** las llaves de acceso y las llaves de seguridad. Elige **Probar otro método** en la página de Google cuando te pida una. Una cuenta que no permita otra cosa, como las del Programa de Protección Avanzada de Google, no puede iniciar sesión aquí.",
         "data": {
           "remove_app": "Eliminar la aplicación después"
         },
@@ -104,7 +104,17 @@
       },
       "login_app_sign_in": {
         "title": "Inicia sesión en Google",
-        "description": "El inicio de sesión de Google se abre en una pestaña nueva. Si no se abre, [ábrelo aquí]({url}). Deja esta ventana abierta: continúa sola cuando hayas iniciado sesión dos veces."
+        "description": "El inicio de sesión de Google se abre en una pestaña nueva. Si no se abre o si la has cerrado, [ábrelo aquí]({url}). Deja esta ventana abierta: continúa sola cuando hayas iniciado sesión."
+      },
+      "login_app_resume": {
+        "title": "Terminar la configuración",
+        "description": "Ya has iniciado sesión en Google como {email}, pero la configuración no se terminó.\n\nContinúa ahora sin volver a iniciar sesión.",
+        "data": {
+          "use_sign_in": "Continuar con este inicio de sesión"
+        },
+        "data_description": {
+          "use_sign_in": "Desactívalo para iniciar sesión de nuevo o usar otra cuenta."
+        }
       },
       "found_local_bundle": {
         "title": "Se encontraron credenciales existentes",
@@ -194,7 +204,7 @@
       "login_app_install_failed": "No se pudo instalar la aplicación. El motivo está en el registro de Home Assistant.",
       "login_app_start_failed": "No se pudo iniciar la aplicación. El motivo está en el registro de Home Assistant.",
       "login_app_outdated": "La aplicación instalada es demasiado antigua y no hay ninguna versión más reciente. Actualízala o desinstálala e inténtalo de nuevo.",
-      "login_app_incomplete": "El inicio de sesión terminó antes de completarse. Inténtalo de nuevo y completa los dos inicios de sesión.",
+      "login_app_incomplete": "El inicio de sesión terminó antes de completarse. Inténtalo de nuevo y sigue hasta que la página diga que has iniciado sesión.",
       "login_app_no_url": "Home Assistant no conoce su propia dirección. Configúrala en Ajustes → Sistema → Red.",
       "login_app_low_memory": "Solo hay {available_memory} MB de memoria libres y el inicio de sesión necesita unos {needed_memory} MB. Home Assistant podría ir lento o dejar de responder. Detén antes otras aplicaciones o vuelve a enviar el formulario para intentarlo de todos modos."
     },
