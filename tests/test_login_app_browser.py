@@ -24,6 +24,35 @@ aiohttp_web = pytest.importorskip("aiohttp.web")
 APP = Path(__file__).parents[1] / "googlefindmy_login" / "app" / "login.py"
 CHROME = shutil.which("chromium") or shutil.which("google-chrome")
 KEY = bytes(range(32))
+OWNER_KEYS = {1: b"a" * 32, 2: b"b" * 32}
+
+
+def _vault_answer(*, foreign_key: bool = False) -> str:
+    """Return what Google's Find Hub page gets, with one entry nobody asked for."""
+    from Cryptodome.Cipher import AES  # noqa: PLC0415
+
+    def locked(key: bytes, shared_key: bytes) -> str:
+        cipher = AES.new(shared_key, AES.MODE_GCM, nonce=bytes(12))
+        return base64.b64encode(
+            bytes(12) + b"".join(cipher.encrypt_and_digest(key))
+        ).decode()
+
+    rows = [
+        [locked(key, KEY), version, "finder_hw", 1_700_000_000 + version, None]
+        for version, key in OWNER_KEYS.items()
+    ]
+    rows.append([locked(b"old", KEY), 1, "chromesync", 1_800_000_000, None])
+    if foreign_key:
+        rows.append([locked(b"c" * 32, b"x" * 32), 3, "finder_hw", 1, None])
+    payload = json.dumps([[None, None, None, None, None, rows]])
+    chunks = [
+        [["di", 42]],
+        [["wrb.fr", "FAvFKc", payload, None, None, None, "generic"]],
+        [["af.httprm", 41, "-1", 7]],
+    ]
+    lines = [json.dumps(chunk, separators=(",", ":")) for chunk in chunks]
+    return ")]}'\n\n" + "".join(f"{len(line)}\n{line}\n" for line in lines)
+
 
 needs_chrome = pytest.mark.skipif(CHROME is None, reason="needs Chromium or Chrome")
 
@@ -64,7 +93,7 @@ PATTERN = (
 )
 
 
-def _google(seen: dict[str, Any], *, pattern: bool) -> Any:
+def _google(seen: dict[str, Any], *, pattern: bool, versions: bool) -> Any:
     """Return an app with the pages the login visits."""
 
     async def sign_in(_request: Any) -> Any:
@@ -132,6 +161,22 @@ def _google(seen: dict[str, Any], *, pattern: bool) -> Any:
     async def account(_request: Any) -> Any:
         return _html("account")
 
+    async def find_hub(_request: Any) -> Any:
+        # Its data arrives later than the page.
+        return _html(
+            "devices<script>setTimeout(()=>{window.WIZ_global_data="
+            "{FdrFJe:'-12',cfb2h:'build',SNlM0e:'at:1'}},700)</script>"
+        )
+
+    async def vault_versions(request: Any) -> Any:
+        assert request.cookies.get("SID") == "signed-in"
+        form = await request.post()
+        assert (form["at"], request.query["f.sid"]) == ("at:1", "-12")
+        assert json.loads(form["f.req"]) == [[["FAvFKc", "[]", None, "generic"]]]
+        if not versions:
+            raise aiohttp_web.HTTPForbidden
+        return aiohttp_web.Response(text=_vault_answer())
+
     app = aiohttp_web.Application()
     app.add_routes(
         [
@@ -141,6 +186,10 @@ def _google(seen: dict[str, Any], *, pattern: bool) -> Any:
             aiohttp_web.get("/", root),
             aiohttp_web.post("/second", second),
             aiohttp_web.get("/myaccount", account),
+            aiohttp_web.get("/android/find/", find_hub),
+            aiohttp_web.post(
+                "/android/find/_/BoqWebFindMyDeviceUi/data/batchexecute", vault_versions
+            ),
             aiohttp_web.get("/encryption/unlock/android", unlock),
         ]
     )
@@ -161,10 +210,13 @@ async def _sign_in(
     *,
     with_link: bool = True,
     pattern: str = "",
+    versions: bool = True,
 ) -> dict[str, Any]:
     module = _load()
     seen: dict[str, Any] = {}
-    runner = aiohttp_web.AppRunner(_google(seen, pattern=bool(pattern)))
+    runner = aiohttp_web.AppRunner(
+        _google(seen, pattern=bool(pattern), versions=versions)
+    )
     await runner.setup()
     site = aiohttp_web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
@@ -172,6 +224,7 @@ async def _sign_in(
     module.ACCOUNTS = f"http://127.0.0.1:{port}"
     module.SIGN_IN_URL = f"{module.ACCOUNTS}/EmbeddedSetup"
     module.SIGNED_IN_URL = f"{module.ACCOUNTS}/myaccount"
+    module.FIND_HUB_URL = f"{module.ACCOUNTS}/android/find/"
     module.exchange_token = lambda address, token, _id: f"aas_et/{address}/{token}"
     link = f"{module.ACCOUNTS}/MergeSession" if with_link else None
     module.signed_in_link = lambda _address, _token, _id: link
@@ -274,7 +327,10 @@ async def _sign_in(
                 await login.browser.evaluate("scrollTo(0, 0)")
                 await asyncio.sleep(1)
             await drag([(45 + i % 3 * 90, top + 105 + i // 3 * 90) for i in DRAWN])
-            assert await login.browser.evaluate("drawn.length") == len(DRAWN)
+            await _until(
+                lambda: login.browser.evaluate(f"drawn.length === {len(DRAWN)}"),
+                "the drawn pattern",
+            )
             await shot("3-pattern")
             await user.act({"tap": [100, top + 350]})
         else:
@@ -322,6 +378,45 @@ async def test_second_sign_in_without_a_link(
 
 @needs_chrome
 @pytest.mark.asyncio
+async def test_sign_in_is_complete_without_the_key_versions(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """The versions are an extra: a refusal costs nothing but them."""
+    run = await _sign_in(tmp_path, versions=False)
+    _check(run, versions=False)
+
+
+def test_key_versions_are_what_the_integration_reads() -> None:
+    """The app's small reader gives the result of the integration's parser."""
+    from custom_components.googlefindmy.KeyBackup import (  # noqa: PLC0415
+        cloud_key_decryptor,
+        vault_web_api,
+    )
+
+    module = _load()
+    answer = _vault_answer()
+    found = module.key_versions(answer, KEY.hex())
+    parsed = vault_web_api.parse_batchexecute(answer)
+    assert found == vault_web_api.to_bundle_field(parsed.entries)
+    entries = vault_web_api.from_bundle_field(found)
+    assert entries is not None
+    assert {
+        entry.version: cloud_key_decryptor.decrypt_owner_key(KEY, entry.key)
+        for entry in entries
+    } == OWNER_KEYS
+    # The fetch script is a copy as well: same request, same page values.
+    for part in ("FAvFKc", "BoqWebFindMyDeviceUi/data/batchexecute", "X-Same-Domain"):
+        assert part in module.FETCH_VERSIONS
+        assert part in vault_web_api.FETCH_SCRIPT
+    assert module.FIND_HUB_URL == vault_web_api.FIND_MY_DEVICE_URL
+
+    # A version locked with another key is of no use and is left out.
+    assert module.key_versions(_vault_answer(foreign_key=True), KEY.hex()) == found
+    assert module.key_versions(answer, bytes(32).hex()) == {}
+
+
+@needs_chrome
+@pytest.mark.asyncio
 @pytest.mark.parametrize("pattern", ["mouse", "touch"])
 async def test_pattern_lock(tmp_path: Path, socket_enabled: None, pattern: str) -> None:
     """A screen lock pattern can be drawn with the mouse and with a finger."""
@@ -361,7 +456,7 @@ def test_answers_without_a_usable_key() -> None:
     assert described == "{'chromesync': ['epoch', 'key']}"
 
 
-def _check(run: dict[str, Any]) -> None:
+def _check(run: dict[str, Any], *, versions: bool = True) -> None:
     assert run["status"] == 0
     assert run["seen"]["email"] == "ann@example.com"
     assert run["seen"]["password"] == "pass word"
@@ -371,4 +466,7 @@ def _check(run: dict[str, Any]) -> None:
     assert result["aas_token"] == "aas_et/ann@example.com/oauth2_4/once"
     assert result["shared_key"] == KEY.hex()
     assert isinstance(result["android_id_ann@example.com"], int)
+    assert sorted(result.get("owner_key_versions", {})) == (
+        ["1", "2"] if versions else []
+    )
     assert os.stat(run["file"]).st_mode & 0o777 == 0o600

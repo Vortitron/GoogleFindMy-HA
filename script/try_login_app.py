@@ -23,7 +23,7 @@ stub.mark = types.SimpleNamespace(
 sys.modules["pytest"] = stub
 sys.path.insert(0, str(Path(__file__).parents[1] / "tests"))
 
-import test_login_app_browser as check  # noqa: E402
+check: Any = importlib.import_module("test_login_app_browser")
 
 for lock in ("", "touch"):
     check._check(asyncio.run(check._sign_in(Path(tempfile.mkdtemp()), pattern=lock)))

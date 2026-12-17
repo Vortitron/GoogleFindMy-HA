@@ -23,7 +23,7 @@ import signal
 import sys
 import tempfile
 import time
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -35,12 +35,15 @@ LOG = logging.getLogger("login")
 ACCOUNTS = "https://accounts.google.com"
 SIGN_IN_URL = f"{ACCOUNTS}/EmbeddedSetup"
 SIGNED_IN_URL = "https://myaccount.google.com"
+FIND_HUB_URL = "https://www.google.com/android/find/?login=&device=1&rs=1"
 OUTPUT = Path("/share/googlefindmy/secrets.json")
 PAGE = Path(__file__).with_name("page.html")
 INGRESS_PROXY = "172.30.32.2"  # the Supervisor; it admits signed-in users only
 PORT = 8099
 DEVTOOLS_PORT = 9333
 TIME_LIMIT_S = 15 * 60
+VERSIONS_LIMIT_S = 40
+KEY_BYTES = 32
 CHROMIUM = shutil.which("chromium") or "chromium"
 
 ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
@@ -101,6 +104,26 @@ KEY_RECEIVER = """if (window.top === window && location.origin === %s) {
     closeView: () => window.gfmyResult(JSON.stringify({closed: true})),
   };
 }"""
+
+# Asks Google's Find Hub page for every version of the owner key, the way the page
+# itself does. ``null`` while the page is still loading. Like FETCH_SCRIPT in the
+# integration's KeyBackup/vault_web_api.py, which describes the answer.
+FETCH_VERSIONS = """(async () => {
+  const page = window.WIZ_global_data;
+  if (!page?.FdrFJe || !page.cfb2h || !page.SNlM0e) return null;
+  const query = new URLSearchParams({
+    rpcids: 'FAvFKc', 'source-path': '/android/find/', 'f.sid': page.FdrFJe,
+    bl: page.cfb2h, hl: 'en-GB', _reqid: String(100000 + Math.floor(Math.random() * 900000)), rt: 'c',
+  });
+  const answer = await fetch(
+    location.origin + '/android/find/_/BoqWebFindMyDeviceUi/data/batchexecute?' + query, {
+      method: 'POST', credentials: 'include', headers: {'X-Same-Domain': '1'},
+      body: new URLSearchParams({
+        'f.req': JSON.stringify([[['FAvFKc', '[]', null, 'generic']]]), at: page.SNlM0e,
+      }),
+    });
+  return answer.ok ? await answer.text() : '';
+})()"""
 
 # Chromium asks for a passkey or security key in a window of its own, which does
 # not exist without a screen: Google's page would wait for ever. Answer like a
@@ -173,6 +196,41 @@ def shape(vault_keys: Any) -> str:
         return re.sub(r"[^\w {}\[\]:,']|\w{24,}", "?", str(names))[:300]
     except (AttributeError, TypeError, ValueError):
         return type(vault_keys).__name__
+
+
+def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
+    """Return every version of the owner key, still locked with the shared key.
+
+    Trackers can use a newer version than the one Google serves elsewhere. The
+    result is the field ``owner_key_versions`` of the integration. A version the
+    shared key does not open is left out; any other surprise raises.
+    """
+    from Cryptodome.Cipher import AES  # noqa: PLC0415
+
+    # Lines of JSON between lines that only hold a length.
+    chunks = [json.loads(line) for line in answer.splitlines() if line[:2] == "[["]
+    payload = next(
+        item[2]
+        for chunk in chunks
+        for item in chunk
+        if item[:2] == ["wrb.fr", "FAvFKc"]
+    )
+    found: dict[str, dict[str, Any]] = {}
+    for key, version, domain, epoch, *_ in json.loads(payload)[0][5]:
+        if domain != "finder_hw" or int(version) < 1:
+            continue
+        blob = b64decode(key, validate=True)
+        cipher = AES.new(bytes.fromhex(shared_key), AES.MODE_GCM, nonce=blob[:12])
+        try:
+            opened = cipher.decrypt_and_verify(blob[12:-16], blob[-16:])
+        except ValueError:
+            continue
+        known = found.get(str(version))
+        if len(opened) == KEY_BYTES and (known is None or epoch >= known["epoch"]):
+            found[str(version)] = {
+                "version": version, "epoch": epoch, "domain": domain, "key": blob.hex(),
+            }  # fmt: skip
+    return found
 
 
 def exchange_token(address: str, token: str, android_id: int) -> str:
@@ -367,7 +425,10 @@ class Browser:
     async def evaluate(self, script: str) -> Any:
         """Return the value of a script in the page."""
         answer = await self.send(
-            "Runtime.evaluate", expression=script, returnByValue=True
+            "Runtime.evaluate",
+            expression=script,
+            returnByValue=True,
+            awaitPromise=True,
         )
         return answer.get("result", {}).get("value")
 
@@ -531,7 +592,7 @@ class Login:
                 address = str(event["address"]).strip()
                 if ADDRESS.fullmatch(address) and not self.address.done():
                     self.address.set_result(address)
-            elif self.status["step"]:
+            elif self.status["step"] in (1, 2):
                 await browser.act(event)
         return socket
 
@@ -570,16 +631,34 @@ class Login:
         await browser.receive_keys()
         await browser.send("Page.navigate", url=unlock_url())
         key = await browser.find_hub_key()
-        save(
-            {
-                "username": address,
-                "aas_token": account_token,
-                f"android_id_{address}": android_id,
-                "shared_key": key,
-            },
-            self.output,
-        )
         LOG.info("Step 2 of 2 is done")
+        result = {
+            "username": address,
+            "aas_token": account_token,
+            f"android_id_{address}": android_id,
+            "shared_key": key,
+        }
+        if versions := await self._key_versions(key):
+            result["owner_key_versions"] = versions
+        save(result, self.output)
+
+    async def _key_versions(self, shared_key: str) -> dict[str, dict[str, Any]]:
+        """Fetch the versions of the owner key; the sign-in is complete without."""
+        await self.report(step=3)
+        found: dict[str, dict[str, Any]] = {}
+        why = "none of them opens"
+        try:
+            async with asyncio.timeout(VERSIONS_LIMIT_S):
+                await self.browser.send("Page.navigate", url=FIND_HUB_URL)
+                while not isinstance(
+                    answer := await self.browser.evaluate(FETCH_VERSIONS), str
+                ):
+                    await asyncio.sleep(0.5)
+            found = key_versions(answer, shared_key)
+        except Exception as err:  # noqa: BLE001 - an extra; no text, see above
+            why = type(err).__name__
+        LOG.info("Versions of the owner key: %s", len(found) or why)
+        return found
 
     async def _signed_in(self, url: str, seconds: float = math.inf) -> bool:
         """Open a page and wait until it leads to the signed-in account."""
