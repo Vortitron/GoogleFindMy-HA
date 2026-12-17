@@ -47,12 +47,12 @@ LOGIN_APP_NAME: Final = "Google Find My Device login"
 LOGIN_APP_REPOSITORY: Final = "https://github.com/Vortitron/GoogleFindMy-HA#trial"
 # The Supervisor puts a hash of the repository in front; a local copy has "local".
 LOGIN_APP_SLUG: Final = "googlefindmy_login"
-# First version that shows the viewer inside Home Assistant and needs no address.
-LOGIN_APP_MIN_VERSION: Final = "0.3.0"
+# First version without a remote desktop.
+LOGIN_APP_MIN_VERSION: Final = "0.4.0"
 
-# Below this, Chrome can push a small host into swapping. Measured in the app:
-# about 540 MB at the first sign-in page; the key-vault page needs more.
-MIN_AVAILABLE_MEMORY_MIB: Final = 1000
+# Below this, Chromium can push a small host into swapping. Measured in the app:
+# about 320 MB at the first sign-in page; the pages after it need more.
+MIN_AVAILABLE_MEMORY_MIB: Final = 600
 
 _POLL_SECONDS: Final = 3.0
 # A state read during a restart of the Supervisor can be wrong once.
