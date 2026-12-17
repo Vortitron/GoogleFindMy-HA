@@ -1,0 +1,211 @@
+# tests/test_login_app_browser.py
+"""The login app against a stand-in for Google, through a real browser.
+
+A second Chromium plays the user: it opens the app's own page, taps the fields
+and types, so the picture, the taps and the keys are all covered. Skipped where
+no Chromium or Chrome is installed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib.util
+import json
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+aiohttp_web = pytest.importorskip("aiohttp.web")
+
+APP = Path(__file__).parents[1] / "googlefindmy_login" / "app" / "login.py"
+CHROME = shutil.which("chromium") or shutil.which("google-chrome")
+KEY = bytes(range(32))
+
+pytestmark = pytest.mark.skipif(CHROME is None, reason="needs Chromium or Chrome")
+
+
+def _load() -> Any:
+    spec = importlib.util.spec_from_file_location("gfmy_login_app", APP)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.CHROMIUM = CHROME
+    return module
+
+
+def _html(body: str) -> Any:
+    return aiohttp_web.Response(
+        text=f"<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0;font:20px sans-serif'>{body}",
+        content_type="text/html",
+    )
+
+
+def _google(seen: dict[str, Any]) -> Any:
+    """Return an app with the pages the login visits."""
+
+    async def sign_in(_request: Any) -> Any:
+        return _html(
+            "<h1 style='height:60px;margin:0'>Sign in</h1><form method=post action=/done>"
+            "<input name=email type=email style='display:block;width:300px;height:40px'>"
+            "<input name=password type=password style='display:block;width:300px;height:40px'>"
+            "</form><div style='height:3000px'></div>"
+            "<script>document.forms[0].onkeydown=e=>{if(e.key==='Enter')document.forms[0].submit()}</script>"
+        )
+
+    async def done(request: Any) -> Any:
+        seen.update(await request.post())
+        answer = _html(f"<div data-email='{seen['email']}'>loading</div>")
+        # By hand: set_cookie would put quotes around the slash.
+        answer.headers.add("Set-Cookie", "oauth_token=oauth2_4/once; Path=/; HttpOnly")
+        answer.headers.add("Set-Cookie", "SID=signed-in; Path=/; HttpOnly")
+        return answer
+
+    async def root(request: Any) -> Any:
+        assert request.cookies.get("SID") == "signed-in"
+        raise aiohttp_web.HTTPFound("/myaccount")
+
+    async def unlock(request: Any) -> Any:
+        seen["kdi"] = request.query["kdi"]
+        vault = {
+            "finder_hw": [
+                {"epoch": 1, "key": {str(i): 0 for i in range(32)}},
+                {"epoch": 2, "key": {str(i): b for i, b in enumerate(KEY)}},
+            ]
+        }
+        return _html(
+            "<h1 style='height:60px;margin:0'>PIN</h1>"
+            "<input id=p type=tel style='display:block;width:300px;height:40px'>"
+            "<script>p.onkeydown=e=>{if(e.key==='Enter'&&p.value==='2468')"
+            f"mm.setVaultSharedKeys('', {json.dumps(json.dumps(vault))})}}</script>"
+        )
+
+    async def account(_request: Any) -> Any:
+        return _html("account")
+
+    app = aiohttp_web.Application()
+    app.add_routes(
+        [
+            aiohttp_web.get("/EmbeddedSetup", sign_in),
+            aiohttp_web.post("/done", done),
+            aiohttp_web.get("/", root),
+            aiohttp_web.get("/myaccount", account),
+            aiohttp_web.get("/encryption/unlock/android", unlock),
+        ]
+    )
+    return app
+
+
+async def _until(check: Any, what: str, seconds: float = 20) -> Any:
+    for _ in range(int(seconds * 10)):
+        if value := await check():
+            return value
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"timed out: {what}")
+
+
+async def _sign_in(tmp_path: Path, shots: Path | None = None) -> dict[str, Any]:
+    module = _load()
+    seen: dict[str, Any] = {}
+    runner = aiohttp_web.AppRunner(_google(seen))
+    await runner.setup()
+    site = aiohttp_web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    module.ACCOUNTS = f"http://127.0.0.1:{port}"
+    module.SIGN_IN_URL = f"{module.ACCOUNTS}/EmbeddedSetup"
+    module.SIGNED_IN_URL = f"{module.ACCOUNTS}/myaccount"
+    module.exchange_token = lambda address, token, _id: f"aas_et/{address}/{token}"
+
+    output = tmp_path / "out" / "secrets.json"
+    login = module.Login(output=output, allowed="127.0.0.1")
+    serving = asyncio.ensure_future(module.serve(login))
+    user = module.Browser(devtools_port=9444)
+
+    async def shot(name: str) -> None:
+        if shots is not None:
+            answer = await user.send("Page.captureScreenshot", format="png")
+            (shots / f"{name}.png").write_bytes(base64.b64decode(answer["data"]))
+
+    async def text() -> str:
+        return str(await user.evaluate("document.body.innerText"))
+
+    try:
+        await user.start("en-GB")
+        await user.send(
+            "Emulation.setDeviceMetricsOverride",
+            width=390, height=700, deviceScaleFactor=2, mobile=True,
+        )  # fmt: skip
+        await user.send("Page.navigate", url=f"http://127.0.0.1:{module.PORT}/")
+
+        async def fields(count: int) -> Any:
+            return await _until(
+                lambda: user.evaluate(f"!view.hidden && fields.length === {count}"),
+                f"{count} fields",
+            )
+
+        top = 45  # the app's own header line
+        await fields(2)
+        await shot("1-sign-in")
+        await user.act({"tap": [100, top + 80]})
+        await asyncio.sleep(0.3)
+        for letter in "ann@example.com":
+            await user.act({"text": letter})
+        await user.act({"text": "x"})
+        await user.act({"key": "Backspace"})
+        await user.act({"tap": [100, top + 120]})
+        await asyncio.sleep(0.3)
+        await user.act({"text": "pass word"})  # pasted in one piece
+        # The quick picture gives way to one that is sharp on this screen.
+        await _until(lambda: user.evaluate("view.naturalWidth === 780"), "sharpness")
+        await shot("2-typed")
+        await user.act({"key": "Enter"})
+
+        await fields(1)
+
+        async def second_step() -> bool:
+            return "Step 2 of 2" in await text()
+
+        await _until(second_step, "step 2")
+        await user.act({"tap": [100, top + 80]})
+        await asyncio.sleep(0.3)
+        for digit in "2468":
+            await user.act({"text": digit})
+        await asyncio.sleep(0.5)
+        await shot("3-pin")
+        await user.act({"key": "Enter"})
+        status = await asyncio.wait_for(serving, 20)
+        await shot("4-done")
+        return {
+            "status": status,
+            "seen": seen,
+            "page": await text(),
+            "file": output,
+            "result": json.loads(output.read_text()),
+        }
+    finally:
+        serving.cancel()
+        await user.stop()
+        await runner.cleanup()
+
+
+async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
+    """Typing into the app's page reaches Google; its answers reach the file."""
+    run = await _sign_in(tmp_path)
+    _check(run)
+
+
+def _check(run: dict[str, Any]) -> None:
+    assert run["status"] == 0
+    assert run["seen"]["email"] == "ann@example.com"
+    assert run["seen"]["password"] == "pass word"
+    assert "You are signed in" in run["page"]
+    result = run["result"]
+    assert result["username"] == "ann@example.com"
+    assert result["aas_token"] == "aas_et/ann@example.com/oauth2_4/once"
+    assert result["shared_key"] == KEY.hex()
+    assert isinstance(result["android_id_ann@example.com"], int)
+    assert os.stat(run["file"]).st_mode & 0o777 == 0o600

@@ -1,0 +1,503 @@
+"""One-time Google sign-in for the Google Find My Device integration.
+
+Runs one Chromium without a screen, shows its page on our own web page (Home
+Assistant opens that page through ingress) and passes taps and keys back. Once
+Google has handed over the account token and the Find Hub key, it writes
+secrets.json for the integration and ends.
+
+Nothing here logs a token, a key, an address or anything that is typed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import pwd
+import re
+import secrets
+import shutil
+import sys
+import tempfile
+import time
+from base64 import b64encode
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from aiohttp import ClientSession, WSMsgType, web
+
+LOG = logging.getLogger("login")
+
+ACCOUNTS = "https://accounts.google.com"
+SIGN_IN_URL = f"{ACCOUNTS}/EmbeddedSetup"
+SIGNED_IN_URL = "https://myaccount.google.com"
+OUTPUT = Path("/share/googlefindmy/secrets.json")
+PAGE = Path(__file__).with_name("page.html")
+INGRESS_PROXY = "172.30.32.2"  # the Supervisor; it admits signed-in users only
+PORT = 8099
+DEVTOOLS_PORT = 9333
+TIME_LIMIT_S = 15 * 60
+CHROMIUM = shutil.which("chromium") or "chromium"
+
+ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
+
+# Where the account address shows on Google's pages after the sign-in.
+FIND_ADDRESS = """(() => {
+  for (const e of document.querySelectorAll('[data-email],#profileIdentifier')) {
+    const t = (e.dataset.email || e.textContent || '').trim();
+    if (t.includes('@')) return t;
+  }
+  return null;
+})()"""
+
+# The fields a tap may land in, so the viewer opens the right keyboard.
+FIND_FIELDS = """(() => [...document.querySelectorAll('input,textarea')].filter(e =>
+    !['hidden','checkbox','radio','submit','button'].includes(e.type) && !e.disabled
+    && e.getClientRects().length).map(e => {
+  const r = e.getBoundingClientRect();
+  return [r.x, r.y, r.width, r.height,
+          e.inputMode || (e.type === 'tel' || e.type === 'number' ? 'numeric' : 'email')];
+}))()"""
+
+# Google's unlock page hands the key to `window.mm`, which the web view of the
+# Android app provides. Only Google's own sign-in page gets it.
+KEY_RECEIVER = """if (window.top === window && location.origin === %s) {
+  window.mm = {
+    setVaultSharedKeys: (_, keys) => window.gfmyResult(JSON.stringify({keys})),
+    closeView: () => window.gfmyResult(JSON.stringify({closed: true})),
+  };
+}"""
+
+
+class LoginFailed(Exception):
+    """The sign-in ended without a result; the text is shown to the user."""
+
+
+def unlock_url() -> str:
+    """Return the address of Google's "unlock the Find Hub key" page.
+
+    The parameter is the protobuf message EncryptionUnlockRequestExtras with
+    operation 1, security domain "finder_hw" and a random session id.
+    """
+    session = secrets.token_hex(18).encode()
+    domain = b"finder_hw"
+    message = (
+        b"\x08\x01\x12" + bytes([len(domain) + 2]) + b"\x0a" + bytes([len(domain)])
+        + domain + b"2" + bytes([len(session)]) + session
+    )  # fmt: skip
+    return f"{ACCOUNTS}/encryption/unlock/android?kdi={quote(b64encode(message))}"
+
+
+def newest_key(vault_keys: str) -> str:
+    """Return the newest Find Hub key of the unlock page's answer as hex."""
+    entries = json.loads(vault_keys)["finder_hw"]
+    newest = max(entries, key=lambda entry: entry["epoch"])["key"]
+    return bytes(newest[str(i)] for i in range(len(newest))).hex()
+
+
+def exchange_token(address: str, token: str, android_id: int) -> str:
+    """Turn the short-lived sign-in token into the lasting account token."""
+    import gpsoauth  # noqa: PLC0415
+
+    answer = gpsoauth.exchange_token(address, token, android_id)
+    if not answer.get("Token"):
+        raise LoginFailed("Google did not accept the sign-in. Please try again.")
+    return str(answer["Token"])
+
+
+def save(result: dict[str, Any], path: Path) -> None:
+    """Write the result so that no half-written file is ever visible."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".secrets.", suffix=".tmp")
+    with os.fdopen(handle, "w", encoding="utf-8") as file:
+        json.dump(result, file)
+    os.replace(name, path)
+
+
+class Browser:
+    """Chromium, driven through its own control port."""
+
+    def __init__(self, devtools_port: int = DEVTOOLS_PORT) -> None:
+        self._port = devtools_port
+        self._ids = iter(range(1, 1 << 30))
+        self._answers: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+        self.result: asyncio.Future[dict[str, Any]] = asyncio.Future()
+        self.viewer: web.WebSocketResponse | None = None
+        self.size = (420, 720)
+
+    async def start(self, language: str, scale: float = 1) -> None:
+        """Start Chromium with an empty profile, as a user without rights."""
+        self._profile = tempfile.mkdtemp(prefix="profile-")
+        user: dict[str, Any] = {}
+        if os.geteuid() == 0:
+            account = pwd.getpwnam("nobody")
+            os.chown(self._profile, account.pw_uid, account.pw_gid)
+            user = {
+                "user": account.pw_uid,
+                "group": account.pw_gid,
+                "extra_groups": [],
+            }
+        self._process = await asyncio.create_subprocess_exec(
+            CHROMIUM,
+            "--headless=new",
+            "--no-sandbox",  # needs rights an app does not have; see `user`
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-blink-features=AutomationControlled",
+            "--no-first-run",
+            "--mute-audio",
+            f"--lang={language}",
+            # Given here and not in `fit`, because the live picture only then
+            # has as many pixels as the viewer's screen.
+            f"--force-device-scale-factor={min(max(scale, 1), 2)}",
+            f"--user-data-dir={self._profile}",
+            f"--remote-debugging-port={self._port}",
+            "about:blank",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env={"HOME": self._profile, "PATH": os.environ["PATH"]},
+            **user,
+        )
+        self._session = ClientSession()
+        base = f"http://127.0.0.1:{self._port}/json"
+        for attempt in range(120):
+            try:
+                async with self._session.get(f"{base}/version") as answer:
+                    version = await answer.json()
+                async with self._session.get(base) as answer:
+                    page = next(t for t in await answer.json() if t["type"] == "page")
+                break
+            except (OSError, StopIteration):
+                if attempt == 119 or self._process.returncode is not None:
+                    raise LoginFailed("The browser did not start.") from None
+                await asyncio.sleep(0.5)
+        self._socket = await self._session.ws_connect(
+            page["webSocketDebuggerUrl"], max_msg_size=0
+        )
+        self.spawn(self._read())
+        major = version["Browser"].partition("/")[2].partition(".")[0]
+        await self.send("Page.enable")
+        await self.send("Runtime.enable")
+        await self.send("Runtime.addBinding", name="gfmyResult")
+        await self.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            source=KEY_RECEIVER % json.dumps(ACCOUNTS),
+        )
+        await self.send(
+            "Network.setUserAgentOverride",
+            userAgent=version["User-Agent"].replace("HeadlessChrome", "Chrome"),
+            acceptLanguage=language,
+            userAgentMetadata={
+                "brands": [{"brand": "Chromium", "version": major}],
+                "platform": "Linux",
+                "platformVersion": "",
+                "architecture": "",
+                "model": "",
+                "mobile": False,
+            },
+        )
+
+    def spawn(self, work: Any) -> None:
+        task = asyncio.ensure_future(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _read(self) -> None:
+        async for message in self._socket:
+            data = json.loads(message.data)
+            if (answer := self._answers.pop(data.get("id"), None)) is not None:
+                if not answer.done():
+                    answer.set_result(data.get("result", {}))
+            elif (method := data.get("method")) == "Page.screencastFrame":
+                self.spawn(self._show(data["params"]))
+            elif method == "Runtime.bindingCalled" and not self.result.done():
+                self.result.set_result(json.loads(data["params"]["payload"]))
+            elif method == "Page.javascriptDialogOpening":
+                self.spawn(self.send("Page.handleJavaScriptDialog", accept=True))
+        lost = LoginFailed("The browser closed unexpectedly. Please try again.")
+        for answer in self._answers.values():
+            if not answer.done():
+                answer.set_exception(lost)
+        if not self.result.done():
+            self.result.set_exception(lost)
+
+    async def send(self, method: str, **params: Any) -> dict[str, Any]:
+        """Send one command and return its answer."""
+        number = next(self._ids)
+        answer = self._answers[number] = asyncio.Future()
+        try:
+            await self._socket.send_json(
+                {"id": number, "method": method, "params": params}
+            )
+        except ConnectionError:
+            raise LoginFailed("The browser closed unexpectedly.") from None
+        return await asyncio.wait_for(answer, 60)
+
+    async def evaluate(self, script: str) -> Any:
+        """Return the value of a script in the page."""
+        answer = await self.send(
+            "Runtime.evaluate", expression=script, returnByValue=True
+        )
+        return answer.get("result", {}).get("value")
+
+    async def tell(self, **message: Any) -> None:
+        """Send a message to the viewer, if one is open."""
+        if self.viewer is not None and not self.viewer.closed:
+            try:
+                await self.viewer.send_json(message)
+            except ConnectionError:
+                LOG.debug("The viewer left")
+
+    async def _show(self, frame: dict[str, Any]) -> None:
+        # The next picture is only asked for once this one is delivered, so a
+        # slow connection gets fewer pictures instead of a growing delay.
+        await self.tell(image=frame["data"])
+        await self.send("Page.screencastFrameAck", sessionId=frame["sessionId"])
+
+    async def fit(self, width: int, height: int) -> None:
+        """Give the page the size of the viewer's window and start the picture."""
+        width, height = min(max(width, 300), 1000), min(max(height, 300), 1400)
+        await self.send("Page.stopScreencast")
+        await self.send(
+            "Emulation.setDeviceMetricsOverride",
+            width=width,
+            height=height,
+            deviceScaleFactor=0,  # the one given at the start
+            mobile=False,
+        )
+        await self.send(
+            "Page.startScreencast",
+            format="jpeg",
+            quality=80,
+            maxWidth=2 * width,
+            maxHeight=2 * height,
+        )
+
+    async def act(self, event: dict[str, Any]) -> None:
+        """Pass one tap, scroll or key of the viewer to the page."""
+        if (tap := event.get("tap")) is not None:
+            for kind in ("mousePressed", "mouseReleased"):
+                await self.send(
+                    "Input.dispatchMouseEvent",
+                    type=kind, x=tap[0], y=tap[1], button="left", clickCount=1,
+                )  # fmt: skip
+        elif (scroll := event.get("scroll")) is not None:
+            await self.send(
+                "Input.dispatchMouseEvent",
+                type="mouseWheel", x=scroll[0], y=scroll[1], deltaX=0, deltaY=scroll[2],
+            )  # fmt: skip
+        elif text := event.get("text"):
+            if len(text) > 1:
+                await self.send("Input.insertText", text=text)
+            else:
+                await self._key(key=text, text=text)
+        elif (key := event.get("key")) in KEYS:
+            code, text = KEYS[key]
+            await self._key(key=key, code=key, windowsVirtualKeyCode=code, text=text)
+
+    async def _key(self, *, text: str, **key: Any) -> None:
+        down = {"type": "keyDown", "text": text} if text else {"type": "rawKeyDown"}
+        await self.send("Input.dispatchKeyEvent", **down, **key)
+        await self.send("Input.dispatchKeyEvent", type="keyUp", **key)
+
+    async def stop(self) -> None:
+        """Close Chromium and forget its profile."""
+        for task in list(self._tasks):
+            task.cancel()
+        if (process := getattr(self, "_process", None)) is not None:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+        if (session := getattr(self, "_session", None)) is not None:
+            await session.close()
+        if (profile := getattr(self, "_profile", None)) is not None:
+            shutil.rmtree(profile, ignore_errors=True)
+
+
+KEYS = {
+    "Enter": (13, "\r"), "Backspace": (8, ""), "Tab": (9, ""), "Delete": (46, ""),
+    "Escape": (27, ""), "ArrowLeft": (37, ""), "ArrowUp": (38, ""),
+    "ArrowRight": (39, ""), "ArrowDown": (40, ""), "Home": (36, ""), "End": (35, ""),
+}  # fmt: skip
+
+
+class Login:
+    """One sign-in: the two steps and the page that shows them."""
+
+    def __init__(self, *, output: Path = OUTPUT, allowed: str = INGRESS_PROXY) -> None:
+        self.output = output
+        self.allowed = allowed
+        self.browser = Browser()
+        self.opened = asyncio.Event()
+        self.language = "en"
+        self.scale = 1.0
+        self.status: dict[str, Any] = {"step": 0}
+        self.address: asyncio.Future[str] = asyncio.Future()
+
+    async def report(self, **status: Any) -> None:
+        """Remember and show where the sign-in is."""
+        self.status = status
+        await self.browser.tell(**status)
+
+    async def index(self, request: web.Request) -> web.Response:
+        """Serve the page."""
+        self._admit(request)
+        return web.Response(
+            text=PAGE.read_text(encoding="utf-8"),
+            content_type="text/html",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    def _admit(self, request: web.Request) -> None:
+        if self.allowed not in ("*", request.remote):
+            raise web.HTTPForbidden
+
+    async def viewer(self, request: web.Request) -> web.WebSocketResponse:
+        """Connect one open page; the newest one wins."""
+        self._admit(request)
+        socket = web.WebSocketResponse(heartbeat=20)
+        await socket.prepare(request)
+        browser = self.browser
+        before, browser.viewer = browser.viewer, socket
+        if before is not None:
+            await before.close()
+        await socket.send_json(self.status)
+        async for message in socket:
+            if message.type is not WSMsgType.TEXT:
+                continue
+            event = json.loads(message.data)
+            if "size" in event:
+                width, height, scale = event["size"]
+                browser.size = (int(width), int(height))
+                self.scale = float(scale)
+                language = str(event.get("language", ""))
+                if re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", language):
+                    self.language = language
+                if self.opened.is_set() and self.status["step"]:
+                    await browser.fit(*browser.size)
+                self.opened.set()
+            elif "address" in event:
+                address = str(event["address"]).strip()
+                if ADDRESS.fullmatch(address) and not self.address.done():
+                    self.address.set_result(address)
+            elif self.status["step"]:
+                await browser.act(event)
+        return socket
+
+    async def run(self) -> None:
+        """Run the sign-in once the page has been opened."""
+        browser = self.browser
+        await self.opened.wait()
+        LOG.info("The page is open; starting the browser")
+        await browser.start(self.language, self.scale)
+        await self.report(step=1)
+        await browser.fit(*browser.size)
+        browser.spawn(self._watch_fields())
+
+        await browser.send("Page.navigate", url=SIGN_IN_URL)
+        LOG.info("Step 1 of 2: waiting for the sign-in")
+        while (token := await self._token()) is None:
+            await asyncio.sleep(0.5)
+        address = await self._find_address()
+        # The token works once and not for long: use it before anything else.
+        android_id = secrets.randbelow(0xF000000000000000) + 0x1000000000000000
+        account_token = await asyncio.to_thread(
+            exchange_token, address, token, android_id
+        )
+        LOG.info("Step 1 of 2 is done")
+
+        # The browser is still signed in, so this normally goes straight through;
+        # the unlock page refuses a browser that is not.
+        await self.report(step=2)
+        await browser.send("Page.navigate", url=f"{ACCOUNTS}/")
+        while not str(await browser.evaluate("location.href")).startswith(
+            SIGNED_IN_URL
+        ):
+            await asyncio.sleep(0.5)
+        LOG.info("Step 2 of 2: waiting for the screen lock")
+        await browser.send("Page.navigate", url=unlock_url())
+        answer = await browser.result
+        if "keys" not in answer:
+            raise LoginFailed("The sign-in was cancelled on Google's page.")
+        save(
+            {
+                "username": address,
+                "aas_token": account_token,
+                f"android_id_{address}": android_id,
+                "shared_key": newest_key(answer["keys"]),
+            },
+            self.output,
+        )
+        LOG.info("Step 2 of 2 is done")
+
+    async def _token(self) -> str | None:
+        answer = await self.browser.send("Network.getCookies", urls=[SIGN_IN_URL])
+        for cookie in answer.get("cookies", ()):
+            if cookie["name"] == "oauth_token" and cookie["value"]:
+                return str(cookie["value"])
+        return None
+
+    async def _find_address(self) -> str:
+        for _ in range(10):
+            found = await self.browser.evaluate(FIND_ADDRESS)
+            if isinstance(found, str) and ADDRESS.fullmatch(found.strip()):
+                return found.strip()
+            await asyncio.sleep(0.3)
+        await self.report(step=1, ask_address=True)
+        return await self.address
+
+    async def _watch_fields(self) -> None:
+        shown = None
+        while True:
+            await asyncio.sleep(0.4)
+            fields = await self.browser.evaluate(FIND_FIELDS) or []
+            if fields != shown:
+                shown = fields
+                await self.browser.tell(fields=fields)
+
+
+async def serve(login: Login) -> int:
+    """Serve the page until the sign-in is over; return the exit status."""
+    app = web.Application()
+    app.add_routes([web.get("/", login.index), web.get("/ws", login.viewer)])
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
+    await runner.setup()
+    await web.TCPSite(runner, port=PORT).start()
+    LOG.info("Ready; waiting for the page to be opened")
+    begun = time.monotonic()
+    try:
+        async with asyncio.timeout(TIME_LIMIT_S):
+            await login.run()
+        status, message = 0, {"done": True}
+    except LoginFailed as err:
+        status, message = 1, {"failed": str(err)}
+    except TimeoutError:
+        status, message = 1, {"failed": "The sign-in took too long."}
+    except Exception as err:  # noqa: BLE001 - its text could hold a token
+        LOG.error("Unexpected error: %s", type(err).__name__)
+        status, message = 1, {"failed": "Something went wrong. Please try again."}
+    LOG.info("Ended after %d s: %s", time.monotonic() - begun, message)
+    await login.browser.tell(**message)
+    await login.browser.stop()
+    if login.browser.viewer is not None:
+        await login.browser.viewer.close()
+    await runner.cleanup()
+    return status
+
+
+async def main() -> int:
+    """Run one sign-in."""
+    return await serve(Login())
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(message)s")
+    logging.getLogger("asyncio").setLevel(logging.CRITICAL)
+    sys.exit(asyncio.run(main()))
