@@ -13,11 +13,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import pwd
 import re
 import secrets
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -62,7 +64,8 @@ FIND_FIELDS = """(() => [...document.querySelectorAll('input,textarea')].filter(
 }))()"""
 
 # Google's unlock page hands the key to `window.mm`, which the web view of the
-# Android app provides. Only Google's own sign-in page gets it.
+# Android app provides. Only Google's own pages get it, and only from step 2 on:
+# the sign-in page of step 1 uses the same calls for the account's other keys.
 KEY_RECEIVER = """if (window.top === window && location.origin === %s) {
   window.mm = {
     setVaultSharedKeys: (_, keys) => window.gfmyResult(JSON.stringify({keys})),
@@ -113,11 +116,34 @@ def unlock_url() -> str:
     return f"{ACCOUNTS}/encryption/unlock/android?kdi={quote(b64encode(message))}"
 
 
-def newest_key(vault_keys: str) -> str:
-    """Return the newest Find Hub key of the unlock page's answer as hex."""
-    entries = json.loads(vault_keys)["finder_hw"]
-    newest = max(entries, key=lambda entry: entry["epoch"])["key"]
-    return bytes(newest[str(i)] for i in range(len(newest))).hex()
+def newest_key(vault_keys: Any) -> str | None:
+    """Return the newest Find Hub key of the unlock page's answer as hex.
+
+    ``None`` when the answer holds no such key; the page may send others first.
+    """
+    try:
+        domains = json.loads(vault_keys)
+        entries = domains["finder_hw"]
+        newest = max(entries, key=lambda entry: int(entry.get("epoch", 0)))["key"]
+        values = newest if isinstance(newest, list) else [
+            newest[str(i)] for i in range(len(newest))
+        ]  # fmt: skip
+        return bytes(values).hex() or None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def shape(vault_keys: Any) -> str:
+    """Describe an answer without a usable key for the log: names, no values."""
+    try:
+        domains = json.loads(vault_keys)
+        names = {
+            domain: sorted({field for entry in entries for field in entry})
+            for domain, entries in domains.items()
+        }
+        return re.sub(r"[^\w {}\[\]:,']|\w{24,}", "?", str(names))[:300]
+    except (AttributeError, TypeError, ValueError):
+        return type(vault_keys).__name__
 
 
 def exchange_token(address: str, token: str, android_id: int) -> str:
@@ -128,6 +154,33 @@ def exchange_token(address: str, token: str, android_id: int) -> str:
     if not answer.get("Token"):
         raise LoginFailed("Google did not accept the sign-in. Please try again.")
     return str(answer["Token"])
+
+
+def signed_in_link(address: str, account_token: str, android_id: int) -> str | None:
+    """Ask for a link that signs the browser in, as Android does for its browser.
+
+    It saves the user a second sign-in. Without one, Google's page asks again.
+    """
+    import gpsoauth  # noqa: PLC0415
+
+    try:
+        answer = gpsoauth.perform_oauth(
+            address,
+            account_token,
+            android_id,
+            service=f"weblogin:continue={quote(SIGNED_IN_URL, safe='')}",
+            app="com.google.android.gms",
+            client_sig="38918a453d07199354f8b19af05ec6562ced5788",
+        )
+    except Exception as err:  # noqa: BLE001 - only a shortcut; no text, see above
+        LOG.info("No link for the browser: %s", type(err).__name__)
+        return None
+    link = str(answer.get("Auth", ""))
+    if link.startswith(f"{ACCOUNTS}/"):
+        return link
+    reason = str(answer.get("Error", "no answer"))
+    LOG.info("No link for the browser: %s", re.sub(r"[^A-Za-z ]", "?", reason)[:40])
+    return None
 
 
 def save(result: dict[str, Any], path: Path) -> None:
@@ -147,7 +200,7 @@ class Browser:
         self._ids = iter(range(1, 1 << 30))
         self._answers: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._tasks: set[asyncio.Task[None]] = set()
-        self.result: asyncio.Future[dict[str, Any]] = asyncio.Future()
+        self._results: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.viewer: web.WebSocketResponse | None = None
         self.size = (420, 720)
 
@@ -209,10 +262,6 @@ class Browser:
         await self.send("Page.enable")
         await self.send("Runtime.enable")
         await self.send("Runtime.addBinding", name="gfmyResult")
-        await self.send(
-            "Page.addScriptToEvaluateOnNewDocument",
-            source=KEY_RECEIVER % json.dumps(ACCOUNTS),
-        )
         await self.send("Page.addScriptToEvaluateOnNewDocument", source=NO_PASSKEYS)
         await self.send(
             "Network.setUserAgentOverride",
@@ -245,16 +294,34 @@ class Browser:
                 result = json.loads(data["params"]["payload"])
                 if "passkey" in result:
                     self.spawn(self.tell(passkey=True))
-                elif not self.result.done():
-                    self.result.set_result(result)
+                else:
+                    self._results.put_nowait(result)
             elif method == "Page.javascriptDialogOpening":
                 self.spawn(self.send("Page.handleJavaScriptDialog", accept=True))
         lost = LoginFailed("The browser closed unexpectedly. Please try again.")
         for answer in self._answers.values():
             if not answer.done():
                 answer.set_exception(lost)
-        if not self.result.done():
-            self.result.set_exception(lost)
+        self._results.put_nowait({"lost": True})
+
+    async def receive_keys(self) -> None:
+        """Take what the pages opened from now on hand to the Android app."""
+        await self.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            source=KEY_RECEIVER % json.dumps(ACCOUNTS),
+        )
+
+    async def find_hub_key(self) -> str:
+        """Wait for the Find Hub key; keys for anything else are passed over."""
+        while True:
+            result = await self._results.get()
+            if result.get("lost"):
+                raise LoginFailed("The browser closed unexpectedly. Please try again.")
+            if result.get("closed"):
+                raise LoginFailed("The sign-in was cancelled on Google's page.")
+            if (key := newest_key(result.get("keys"))) is not None:
+                return key
+            LOG.info("An answer without a Find Hub key: %s", shape(result.get("keys")))
 
     async def send(self, method: str, **params: Any) -> dict[str, Any]:
         """Send one command and return its answer."""
@@ -441,29 +508,40 @@ class Login:
         )
         LOG.info("Step 1 of 2 is done")
 
-        # The browser is still signed in, so this normally goes straight through;
-        # the unlock page refuses a browser that is not.
+        # The unlock page refuses a browser that is not signed in, and step 1
+        # only signed in the "Android device".
         await self.report(step=2)
-        await browser.send("Page.navigate", url=f"{ACCOUNTS}/")
-        while not str(await browser.evaluate("location.href")).startswith(
-            SIGNED_IN_URL
-        ):
-            await asyncio.sleep(0.5)
+        link = await asyncio.to_thread(
+            signed_in_link, address, account_token, android_id
+        )
+        if link is None or not await self._signed_in(link, seconds=10):
+            LOG.info("Step 2 of 2: Google asks for a second sign-in")
+            await self._signed_in(f"{ACCOUNTS}/")
         LOG.info("Step 2 of 2: waiting for the screen lock")
+        await browser.receive_keys()
         await browser.send("Page.navigate", url=unlock_url())
-        answer = await browser.result
-        if "keys" not in answer:
-            raise LoginFailed("The sign-in was cancelled on Google's page.")
+        key = await browser.find_hub_key()
         save(
             {
                 "username": address,
                 "aas_token": account_token,
                 f"android_id_{address}": android_id,
-                "shared_key": newest_key(answer["keys"]),
+                "shared_key": key,
             },
             self.output,
         )
         LOG.info("Step 2 of 2 is done")
+
+    async def _signed_in(self, url: str, seconds: float = math.inf) -> bool:
+        """Open a page and wait until it leads to the signed-in account."""
+        await self.browser.send("Page.navigate", url=url)
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            here = await self.browser.evaluate("location.href")
+            if str(here).startswith(SIGNED_IN_URL):
+                return True
+            await asyncio.sleep(0.5)
+        return False
 
     async def _token(self) -> str | None:
         answer = await self.browser.send("Network.getCookies", urls=[SIGN_IN_URL])
@@ -509,7 +587,11 @@ async def serve(login: Login) -> int:
     except TimeoutError:
         status, message = 1, {"failed": "The sign-in took too long."}
     except Exception as err:  # noqa: BLE001 - its text could hold a token
-        LOG.error("Unexpected error: %s", type(err).__name__)
+        trace = err.__traceback__
+        while trace is not None and trace.tb_next is not None:
+            trace = trace.tb_next
+        line = trace.tb_lineno if trace is not None else 0
+        LOG.error("Unexpected error: %s, line %d", type(err).__name__, line)
         status, message = 1, {"failed": "Something went wrong. Please try again."}
     LOG.info("Ended after %d s: %s", time.monotonic() - begun, message)
     await login.browser.tell(**message)
@@ -521,8 +603,14 @@ async def serve(login: Login) -> int:
 
 
 async def main() -> int:
-    """Run one sign-in."""
-    return await serve(Login())
+    """Run one sign-in; a stop from outside is a normal end."""
+    task = asyncio.ensure_future(serve(Login()))
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        return await task
+    except asyncio.CancelledError:
+        LOG.info("Stopped")
+        return 0
 
 
 if __name__ == "__main__":

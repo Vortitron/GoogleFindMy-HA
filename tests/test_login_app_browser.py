@@ -56,6 +56,10 @@ def _google(seen: dict[str, Any]) -> Any:
             # A passkey request must fail like a closed dialog, not wait for ever.
             "<script>navigator.credentials.get({publicKey:{challenge:new Uint8Array(16)}})"
             ".catch(e=>{document.title='passkey '+e.name})</script>"
+            # Google's page for Android hands over the account's other keys here,
+            # and nothing but the unlock page may be listening.
+            "<script>window.mm?.setVaultSharedKeys('1',JSON.stringify("
+            "{chromesync:[{epoch:1,key:{0:1}}]}));window.mm?.closeView()</script>"
             "<script>document.forms[0].onkeydown=e=>{if(e.key==='Enter')document.forms[0].submit()}</script>"
         )
 
@@ -64,14 +68,28 @@ def _google(seen: dict[str, Any]) -> Any:
         answer = _html(f"<div data-email='{seen['email']}'>loading</div>")
         # By hand: set_cookie would put quotes around the slash.
         answer.headers.add("Set-Cookie", "oauth_token=oauth2_4/once; Path=/; HttpOnly")
+        return answer
+
+    def signed_in() -> Any:
+        answer = aiohttp_web.HTTPFound("/myaccount")
         answer.headers.add("Set-Cookie", "SID=signed-in; Path=/; HttpOnly")
         return answer
 
-    async def root(request: Any) -> Any:
-        assert request.cookies.get("SID") == "signed-in"
-        raise aiohttp_web.HTTPFound("/myaccount")
+    async def link(_request: Any) -> Any:
+        seen["link"] = True
+        raise signed_in()
+
+    async def root(_request: Any) -> Any:
+        """Ask again; this one page needs no typing to be passed."""
+        seen["second_sign_in"] = True
+        return _html("<form method=post action=/second></form><script>"
+                     "setTimeout(()=>document.forms[0].submit(),300)</script>")  # fmt: skip
+
+    async def second(_request: Any) -> Any:
+        raise signed_in()
 
     async def unlock(request: Any) -> Any:
+        assert request.cookies.get("SID") == "signed-in"
         seen["kdi"] = request.query["kdi"]
         vault = {
             "finder_hw": [
@@ -82,7 +100,9 @@ def _google(seen: dict[str, Any]) -> Any:
         return _html(
             "<h1 style='height:60px;margin:0'>PIN</h1>"
             "<input id=p type=tel style='display:block;width:300px;height:40px'>"
-            "<script>p.onkeydown=e=>{if(e.key==='Enter'&&p.value==='2468')"
+            # Keys of other domains may come first here as well.
+            "<script>mm.setVaultSharedKeys('1',JSON.stringify({chromesync:[]}));"
+            "p.onkeydown=e=>{if(e.key==='Enter'&&p.value==='2468')"
             f"mm.setVaultSharedKeys('', {json.dumps(json.dumps(vault))})}}</script>"
         )
 
@@ -94,7 +114,9 @@ def _google(seen: dict[str, Any]) -> Any:
         [
             aiohttp_web.get("/EmbeddedSetup", sign_in),
             aiohttp_web.post("/done", done),
+            aiohttp_web.get("/MergeSession", link),
             aiohttp_web.get("/", root),
+            aiohttp_web.post("/second", second),
             aiohttp_web.get("/myaccount", account),
             aiohttp_web.get("/encryption/unlock/android", unlock),
         ]
@@ -110,7 +132,9 @@ async def _until(check: Any, what: str, seconds: float = 20) -> Any:
     raise AssertionError(f"timed out: {what}")
 
 
-async def _sign_in(tmp_path: Path, shots: Path | None = None) -> dict[str, Any]:
+async def _sign_in(
+    tmp_path: Path, shots: Path | None = None, *, with_link: bool = True
+) -> dict[str, Any]:
     module = _load()
     seen: dict[str, Any] = {}
     runner = aiohttp_web.AppRunner(_google(seen))
@@ -122,6 +146,8 @@ async def _sign_in(tmp_path: Path, shots: Path | None = None) -> dict[str, Any]:
     module.SIGN_IN_URL = f"{module.ACCOUNTS}/EmbeddedSetup"
     module.SIGNED_IN_URL = f"{module.ACCOUNTS}/myaccount"
     module.exchange_token = lambda address, token, _id: f"aas_et/{address}/{token}"
+    link = f"{module.ACCOUNTS}/MergeSession" if with_link else None
+    module.signed_in_link = lambda _address, _token, _id: link
 
     output = tmp_path / "out" / "secrets.json"
     login = module.Login(output=output, allowed="127.0.0.1")
@@ -207,6 +233,28 @@ async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
     """Typing into the app's page reaches Google; its answers reach the file."""
     run = await _sign_in(tmp_path)
     _check(run)
+    assert "second_sign_in" not in run["seen"]
+
+
+async def test_second_sign_in_without_a_link(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """Google may refuse the link; its own page then asks the user again."""
+    run = await _sign_in(tmp_path, with_link=False)
+    _check(run)
+    assert "second_sign_in" in run["seen"]
+
+
+def test_answers_without_a_usable_key() -> None:
+    """Other answers are passed over and described without their values."""
+    module = _load()
+    key = {str(i): b for i, b in enumerate(KEY)}
+    good = json.dumps({"finder_hw": [{"epoch": 3, "key": key}]})
+    assert module.newest_key(good) == KEY.hex()
+    for other in (None, "", "[]", "{}", '{"finder_hw":[]}', '{"finder_hw":[{}]}'):
+        assert module.newest_key(other) is None
+    described = module.shape('{"chromesync":[{"epoch":77,"key":{"0":99}}]}')
+    assert described == "{'chromesync': ['epoch', 'key']}"
 
 
 def _check(run: dict[str, Any]) -> None:
