@@ -25,7 +25,7 @@ APP = Path(__file__).parents[1] / "googlefindmy_login" / "app" / "login.py"
 CHROME = shutil.which("chromium") or shutil.which("google-chrome")
 KEY = bytes(range(32))
 
-pytestmark = pytest.mark.skipif(CHROME is None, reason="needs Chromium or Chrome")
+needs_chrome = pytest.mark.skipif(CHROME is None, reason="needs Chromium or Chrome")
 
 
 def _load() -> Any:
@@ -212,7 +212,9 @@ async def _sign_in(
             await user.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
 
     async def scrolled() -> bool:
-        return float(await login.browser.evaluate("scrollY")) > 99
+        before = float(await login.browser.evaluate("scrollY"))
+        await asyncio.sleep(0.5)
+        return before > 30 and before == await login.browser.evaluate("scrollY")
 
     try:
         await user.start("en-GB")
@@ -298,6 +300,8 @@ async def _sign_in(
         await runner.cleanup()
 
 
+@needs_chrome
+@pytest.mark.asyncio
 async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
     """Typing into the app's page reaches Google; its answers reach the file."""
     run = await _sign_in(tmp_path)
@@ -305,6 +309,8 @@ async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
     assert "second_sign_in" not in run["seen"]
 
 
+@needs_chrome
+@pytest.mark.asyncio
 async def test_second_sign_in_without_a_link(
     tmp_path: Path, socket_enabled: None
 ) -> None:
@@ -314,12 +320,15 @@ async def test_second_sign_in_without_a_link(
     assert "second_sign_in" in run["seen"]
 
 
+@needs_chrome
+@pytest.mark.asyncio
 @pytest.mark.parametrize("pattern", ["mouse", "touch"])
 async def test_pattern_lock(tmp_path: Path, socket_enabled: None, pattern: str) -> None:
     """A screen lock pattern can be drawn with the mouse and with a finger."""
     _check(await _sign_in(tmp_path, pattern=pattern))
 
 
+@pytest.mark.asyncio
 async def test_only_the_person_who_started_is_admitted(socket_enabled: None) -> None:
     """Another administrator cannot look in, and nothing but the proxy can."""
     test_utils = pytest.importorskip("aiohttp.test_utils")

@@ -16,7 +16,8 @@ from typing import Any
 stub: Any = types.ModuleType("pytest")
 stub.importorskip = importlib.import_module
 stub.mark = types.SimpleNamespace(
-    skipif=lambda *_args, **_kwargs: None,
+    skipif=lambda *_args, **_kwargs: lambda test: test,
+    asyncio=lambda test: test,
     parametrize=lambda *_args, **_kwargs: lambda test: test,
 )
 sys.modules["pytest"] = stub
