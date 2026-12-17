@@ -63,6 +63,35 @@ FIND_FIELDS = """(() => [...document.querySelectorAll('input,textarea')].filter(
           e.inputMode || (e.type === 'tel' || e.type === 'number' ? 'numeric' : 'email')];
 }))()"""
 
+# Where a finger draws a screen lock pattern instead of scrolling: a drawing area
+# or nine equal dots, three by three. On an unlock page with neither and without
+# a field to type in, that is everywhere.
+FIND_PAD = """(() => {
+  if (!location.pathname.startsWith('/encryption/unlock')) return null;
+  const boxes = [...document.querySelectorAll('body *')].map(e => [e, e.getBoundingClientRect()]);
+  const pad = boxes.find(([e, r]) => ['canvas', 'svg'].includes(e.tagName.toLowerCase())
+    && r.width >= 150 && r.height >= 150);
+  if (pad) return [pad[1].x, pad[1].y, pad[1].width, pad[1].height];
+  const groups = {};
+  for (const [, r] of boxes) {
+    if (r.width < 4 || r.width > 130 || Math.abs(r.width - r.height) > 1) continue;
+    (groups[Math.round(r.width)] ??= {})[
+      Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2)] = r;
+  }
+  for (const group of Object.values(groups)) {
+    const centres = Object.keys(group).map(k => k.split(',').map(Number));
+    const [xs, ys] = [0, 1].map(axis => centres.map(c => c[axis])
+      .sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > 3));
+    if (centres.length !== 9 || xs.length !== 3 || ys.length !== 3) continue;
+    const gap = (xs[2] - xs[0]) / 4;
+    return [xs[0] - gap, ys[0] - gap, xs[2] - xs[0] + 2 * gap, ys[2] - ys[0] + 2 * gap];
+  }
+  const typed = [...document.querySelectorAll('input,textarea')].some(e =>
+    !['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(e.type)
+    && e.getClientRects().length);
+  return typed ? null : [0, 0, innerWidth, innerHeight];
+})()"""
+
 # Google's unlock page hands the key to `window.mm`, which the web view of the
 # Android app provides. Only Google's own pages get it, and only from step 2 on:
 # the sign-in page of step 1 uses the same calls for the account's other keys.
@@ -376,14 +405,16 @@ class Browser:
         )
 
     async def act(self, event: dict[str, Any]) -> None:
-        """Pass one tap, scroll or key of the viewer to the page."""
-        if (tap := event.get("tap")) is not None:
-            for kind in ("mousePressed", "mouseReleased"):
+        """Pass one tap, drag, scroll or key of the viewer to the page."""
+        for name, kinds in MOUSE.items():
+            for kind in kinds if name in event else ():
                 await self.send(
                     "Input.dispatchMouseEvent",
-                    type=kind, x=tap[0], y=tap[1], button="left", clickCount=1,
+                    type=kind, x=event[name][0], y=event[name][1], button="left",
+                    buttons=0 if kind == "mouseReleased" else 1,
+                    clickCount=0 if kind == "mouseMoved" else 1,
                 )  # fmt: skip
-        elif (scroll := event.get("scroll")) is not None:
+        if (scroll := event.get("scroll")) is not None:
             await self.send(
                 "Input.dispatchMouseEvent",
                 type="mouseWheel", x=scroll[0], y=scroll[1], deltaX=0, deltaY=scroll[2],
@@ -416,6 +447,12 @@ class Browser:
             shutil.rmtree(profile, ignore_errors=True)
 
 
+MOUSE = {
+    "tap": ("mousePressed", "mouseReleased"),
+    "press": ("mousePressed",),
+    "move": ("mouseMoved",),
+    "release": ("mouseReleased",),
+}
 KEYS = {
     "Enter": (13, "\r"), "Backspace": (8, ""), "Tab": (9, ""), "Delete": (46, ""),
     "Escape": (27, ""), "ArrowLeft": (37, ""), "ArrowUp": (38, ""),
@@ -564,9 +601,10 @@ class Login:
         while True:
             await asyncio.sleep(0.4)
             fields = await self.browser.evaluate(FIND_FIELDS) or []
-            if fields != shown:
-                shown = fields
-                await self.browser.tell(fields=fields)
+            pad = await self.browser.evaluate(FIND_PAD)
+            if (fields, pad) != shown:
+                shown = (fields, pad)
+                await self.browser.tell(fields=fields, pad=pad)
 
 
 async def serve(login: Login) -> int:

@@ -15,12 +15,15 @@ from typing import Any
 
 stub: Any = types.ModuleType("pytest")
 stub.importorskip = importlib.import_module
-stub.mark = types.SimpleNamespace(skipif=lambda *_args, **_kwargs: None)
+stub.mark = types.SimpleNamespace(
+    skipif=lambda *_args, **_kwargs: None,
+    parametrize=lambda *_args, **_kwargs: lambda test: test,
+)
 sys.modules["pytest"] = stub
 sys.path.insert(0, str(Path(__file__).parents[1] / "tests"))
 
 import test_login_app_browser as check  # noqa: E402
 
-run = asyncio.run(check._sign_in(Path(tempfile.mkdtemp())))
-check._check(run)
+for lock in ("", "touch"):
+    check._check(asyncio.run(check._sign_in(Path(tempfile.mkdtemp()), pattern=lock)))
 print("The whole sign-in works.")

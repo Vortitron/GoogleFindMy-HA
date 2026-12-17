@@ -44,7 +44,27 @@ def _html(body: str) -> Any:
     )
 
 
-def _google(seen: dict[str, Any]) -> Any:
+DRAWN = (0, 1, 2, 4, 6)  # a Z without its last line
+# Google's page for a phone with a pattern: dots to draw over, then a button.
+PATTERN = (
+    "<h1 style='height:60px;margin:0'>Pattern</h1><div id=pad style='position:relative;"
+    "width:270px;height:270px;user-select:none'>"
+    + "".join(
+        f"<div style='position:absolute;width:10px;height:10px;"
+        f"left:{40.3 + i % 3 * 90}px;top:{40.4 + i // 3 * 90}px'>o</div>"
+        for i in range(9)
+    )
+    + "</div><button id=next style='display:block;width:270px;height:40px'>Next</button>"
+    "<div style='height:2000px'></div><script>let on=false,drawn=[];"
+    "pad.onmousedown=()=>{on=true;drawn=[]};window.onmouseup=()=>{on=false};"
+    "window.onmousemove=e=>{if(!on||!e.buttons)return;[...pad.children].forEach((d,i)=>{"
+    "const r=d.getBoundingClientRect();if(Math.hypot(e.clientX-r.x-5,e.clientY-r.y-5)<25"
+    "&&!drawn.includes(i))drawn.push(i)})};"
+    f"next.onclick=()=>{{if(drawn.join()==='{','.join(map(str, DRAWN))}')GIVE}}</script>"
+)
+
+
+def _google(seen: dict[str, Any], *, pattern: bool) -> Any:
     """Return an app with the pages the login visits."""
 
     async def sign_in(_request: Any) -> Any:
@@ -97,13 +117,16 @@ def _google(seen: dict[str, Any]) -> Any:
                 {"epoch": 2, "key": {str(i): b for i, b in enumerate(KEY)}},
             ]
         }
+        give = f"mm.setVaultSharedKeys('', {json.dumps(json.dumps(vault))})"
+        if pattern:
+            return _html(PATTERN.replace("GIVE", give))
         return _html(
             "<h1 style='height:60px;margin:0'>PIN</h1>"
             "<input id=p type=tel style='display:block;width:300px;height:40px'>"
             # Keys of other domains may come first here as well.
             "<script>mm.setVaultSharedKeys('1',JSON.stringify({chromesync:[]}));"
             "p.onkeydown=e=>{if(e.key==='Enter'&&p.value==='2468')"
-            f"mm.setVaultSharedKeys('', {json.dumps(json.dumps(vault))})}}</script>"
+            f"{give}}}</script>"
         )
 
     async def account(_request: Any) -> Any:
@@ -133,11 +156,15 @@ async def _until(check: Any, what: str, seconds: float = 20) -> Any:
 
 
 async def _sign_in(
-    tmp_path: Path, shots: Path | None = None, *, with_link: bool = True
+    tmp_path: Path,
+    shots: Path | None = None,
+    *,
+    with_link: bool = True,
+    pattern: str = "",
 ) -> dict[str, Any]:
     module = _load()
     seen: dict[str, Any] = {}
-    runner = aiohttp_web.AppRunner(_google(seen))
+    runner = aiohttp_web.AppRunner(_google(seen, pattern=bool(pattern)))
     await runner.setup()
     site = aiohttp_web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
@@ -161,6 +188,31 @@ async def _sign_in(
 
     async def text() -> str:
         return str(await user.evaluate("document.body.innerText"))
+
+    async def drag(points: list[tuple[float, float]]) -> None:
+        """Draw a line through the points, with a finger or the mouse."""
+        path = [points[0]]
+        for (x0, y0), (x1, y1) in zip(points, points[1:], strict=False):
+            path += [
+                (x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8) for i in range(1, 9)
+            ]
+        for i, (x, y) in enumerate(path):
+            if pattern == "mouse":
+                await user.act({"move" if i else "press": [x, y]})
+            else:
+                await user.send(
+                    "Input.dispatchTouchEvent",
+                    type="touchMove" if i else "touchStart",
+                    touchPoints=[{"x": x, "y": y}],
+                )
+            await asyncio.sleep(0.02)
+        if pattern == "mouse":
+            await user.act({"release": list(path[-1])})
+        else:
+            await user.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
+    async def scrolled() -> bool:
+        return float(await login.browser.evaluate("scrollY")) > 30
 
     try:
         await user.start("en-GB")
@@ -201,19 +253,33 @@ async def _sign_in(
         await shot("2-typed")
         await user.act({"key": "Enter"})
 
-        await fields(1)
+        if not pattern:
+            await fields(1)
 
         async def second_step() -> bool:
             return "Step 2 of 2" in await text()
 
         await _until(second_step, "step 2")
-        await user.act({"tap": [100, top + 80]})
-        await asyncio.sleep(0.3)
-        for digit in "2468":
-            await user.act({"text": digit})
-        await asyncio.sleep(0.5)
-        await shot("3-pin")
-        await user.act({"key": "Enter"})
+        if pattern:
+            await _until(lambda: user.evaluate("pad !== null && !!pad"), "the pad")
+            await asyncio.sleep(0.5)
+            if pattern == "touch":  # next to the pad a finger still scrolls
+                await drag([(330, top + 450), (330, top + 350)])
+                await _until(scrolled, "scrolling")
+                await login.browser.evaluate("scrollTo(0, 0)")
+                await asyncio.sleep(1)
+            await drag([(45 + i % 3 * 90, top + 105 + i // 3 * 90) for i in DRAWN])
+            assert await login.browser.evaluate("drawn.length") == len(DRAWN)
+            await shot("3-pattern")
+            await user.act({"tap": [100, top + 350]})
+        else:
+            await user.act({"tap": [100, top + 80]})
+            await asyncio.sleep(0.3)
+            for digit in "2468":
+                await user.act({"text": digit})
+            await asyncio.sleep(0.5)
+            await shot("3-pin")
+            await user.act({"key": "Enter"})
         status = await asyncio.wait_for(serving, 20)
         await shot("4-done")
         return {
@@ -243,6 +309,12 @@ async def test_second_sign_in_without_a_link(
     run = await _sign_in(tmp_path, with_link=False)
     _check(run)
     assert "second_sign_in" in run["seen"]
+
+
+@pytest.mark.parametrize("pattern", ["mouse", "touch"])
+async def test_pattern_lock(tmp_path: Path, socket_enabled: None, pattern: str) -> None:
+    """A screen lock pattern can be drawn with the mouse and with a finger."""
+    _check(await _sign_in(tmp_path, pattern=pattern))
 
 
 def test_answers_without_a_usable_key() -> None:
