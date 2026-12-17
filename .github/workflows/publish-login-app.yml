@@ -1,0 +1,64 @@
+# Builds the login app (googlefindmy_login/) for both architectures, runs a whole
+# sign-in against a stand-in for Google inside each image, and publishes the
+# version named in config.yaml. A published version is never replaced.
+name: Publish login app
+
+on:
+  push:
+    branches: [trial]
+    paths: ["googlefindmy_login/**", ".github/workflows/publish-login-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/googlefindmy-login
+
+jobs:
+  build:
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: aarch64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - name: Build
+        id: build
+        run: |
+          image=${IMAGE,,}
+          version=$(sed -n 's/^version: "\(.*\)"$/\1/p' googlefindmy_login/config.yaml)
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          if docker manifest inspect "$image:$version" >/dev/null 2>&1; then
+            echo "::error::$version is already published; raise the version"; exit 1
+          fi
+          docker build --pull -t "$image:$version-${{ matrix.arch }}" \
+            --label io.hass.type=app --label io.hass.arch=${{ matrix.arch }} \
+            --label io.hass.version="$version" \
+            --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }} \
+            googlefindmy_login
+          echo "tag=$image:$version-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
+      - name: Whole sign-in inside the image
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" "${{ steps.build.outputs.tag }}" \
+            python3 /repo/script/try_login_app.py
+      - name: Publish
+        run: docker push "${{ steps.build.outputs.tag }}"
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: |
+          image=${IMAGE,,}
+          version=$(sed -n 's/^version: "\(.*\)"$/\1/p' googlefindmy_login/config.yaml)
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx imagetools create -t "$image:$version" "$image:$version-amd64" "$image:$version-aarch64"
+          docker buildx imagetools inspect "$image:$version"

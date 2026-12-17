@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Sign in with Google",
-        "description": "Home Assistant installs the app {app}, opens Google's sign-in in a new tab and imports the result. The first time, installing takes a few minutes and needs about 3 GB of disk space.\n\nGoogle asks you to sign in twice: once for the account and once for the key that decrypts locations. For the second one, have the screen lock of your Android phone ready.",
+        "description": "Home Assistant installs the app {app}, opens Google's sign-in in a new tab and imports the result. The first time, it downloads about 270 MB and needs about 1 GB of disk space.\n\nGoogle asks you to sign in twice: once for the account and once for the key that decrypts locations. For the second one, have the screen lock of your Android phone ready.",
         "data": {
           "remove_app": "Remove the app afterwards"
         },

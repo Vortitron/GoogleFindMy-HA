@@ -1,0 +1,26 @@
+"""Run the whole sign-in of tests/test_login_app_browser.py without pytest.
+
+For the login app's own image, which has Chromium but no test tools.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import sys
+import tempfile
+import types
+from pathlib import Path
+from typing import Any
+
+stub: Any = types.ModuleType("pytest")
+stub.importorskip = importlib.import_module
+stub.mark = types.SimpleNamespace(skipif=lambda *_args, **_kwargs: None)
+sys.modules["pytest"] = stub
+sys.path.insert(0, str(Path(__file__).parents[1] / "tests"))
+
+import test_login_app_browser as check  # noqa: E402
+
+run = asyncio.run(check._sign_in(Path(tempfile.mkdtemp())))
+check._check(run)
+print("The whole sign-in works.")

@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Mit Google anmelden",
-        "description": "Home Assistant installiert die App {app}, öffnet die Google-Anmeldung in einem neuen Tab und übernimmt das Ergebnis. Beim ersten Mal dauert die Installation einige Minuten und braucht etwa 3 GB Speicherplatz.\n\nGoogle fragt zweimal nach der Anmeldung: einmal für das Konto und einmal für den Schlüssel, der Standorte entschlüsselt. Halte für die zweite die Displaysperre deines Android-Telefons bereit.",
+        "description": "Home Assistant installiert die App {app}, öffnet die Google-Anmeldung in einem neuen Tab und übernimmt das Ergebnis. Beim ersten Mal werden etwa 270 MB heruntergeladen; dafür wird etwa 1 GB Speicherplatz gebraucht.\n\nGoogle fragt zweimal nach der Anmeldung: einmal für das Konto und einmal für den Schlüssel, der Standorte entschlüsselt. Halte für die zweite die Displaysperre deines Android-Telefons bereit.",
         "data": {
           "remove_app": "App danach entfernen"
         },

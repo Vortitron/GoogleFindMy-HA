@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Se connecter avec Google",
-        "description": "Home Assistant installe l'application {app}, ouvre la connexion Google dans un nouvel onglet et importe le résultat. La première fois, l'installation prend quelques minutes et demande environ 3 Go d'espace disque.\n\nGoogle demande de se connecter deux fois : une fois pour le compte et une fois pour la clé qui déchiffre les positions. Pour la seconde, préparez le verrouillage d'écran de votre téléphone Android.",
+        "description": "Home Assistant installe l'application {app}, ouvre la connexion Google dans un nouvel onglet et importe le résultat. La première fois, environ 270 Mo sont téléchargés et environ 1 Go d'espace disque est nécessaire.\n\nGoogle demande de se connecter deux fois : une fois pour le compte et une fois pour la clé qui déchiffre les positions. Pour la seconde, préparez le verrouillage d'écran de votre téléphone Android.",
         "data": {
           "remove_app": "Supprimer l'application ensuite"
         },

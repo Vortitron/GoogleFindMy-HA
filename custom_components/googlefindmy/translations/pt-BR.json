@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Entrar com o Google",
-        "description": "O Home Assistant instala o app {app}, abre o login do Google em uma nova aba e importa o resultado. Na primeira vez, a instalação leva alguns minutos e precisa de cerca de 3 GB de espaço em disco.\n\nO Google pede para você entrar duas vezes: uma para a conta e outra para a chave que descriptografa as localizações. Para a segunda, tenha em mãos o bloqueio de tela do seu telefone Android.",
+        "description": "O Home Assistant instala o app {app}, abre o login do Google em uma nova aba e importa o resultado. Na primeira vez, são baixados cerca de 270 MB e é necessário cerca de 1 GB de espaço em disco.\n\nO Google pede para você entrar duas vezes: uma para a conta e outra para a chave que descriptografa as localizações. Para a segunda, tenha em mãos o bloqueio de tela do seu telefone Android.",
         "data": {
           "remove_app": "Remover o app depois"
         },

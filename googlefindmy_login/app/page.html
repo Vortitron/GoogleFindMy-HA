@@ -58,6 +58,7 @@ function connect() {
     if (message.fields) fields = message.fields;
     if ("step" in message) $("step").textContent = steps[message.step];
     if (message.ask_address) askAddress();
+    if (message.passkey) $("step").textContent = "No passkeys here: choose another way";
     if (message.done || message.failed) {
       over = true;
       $("step").textContent = message.done ? "Signed in" : "Not signed in";

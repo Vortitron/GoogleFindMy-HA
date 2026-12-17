@@ -2,11 +2,14 @@
 # integration. The setup of the integration installs, opens and removes it.
 # It writes /share/googlefindmy/secrets.json and cannot read the configuration.
 name: Google Find My Device login
-version: "0.4.0"
+version: "0.4.1"
 slug: googlefindmy_login
 description: One-time Google sign-in for the Google Find My Device integration
 url: https://github.com/BSkando/GoogleFindMy-HA
 stage: experimental
+# Published for both architectures by .github/workflows/publish-login-app.yml, so
+# the app is downloaded, with a progress the setup can show, and not built.
+image: ghcr.io/vortitron/googlefindmy-login
 arch:
   - amd64
   - aarch64

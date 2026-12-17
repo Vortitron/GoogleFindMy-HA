@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Zaloguj się przez Google",
-        "description": "Home Assistant zainstaluje aplikację {app}, otworzy logowanie Google w nowej karcie i zaimportuje wynik. Za pierwszym razem instalacja trwa kilka minut i wymaga około 3 GB miejsca na dysku.\n\nGoogle prosi o zalogowanie dwa razy: raz do konta i raz po klucz, który odszyfrowuje lokalizacje. Do drugiego logowania przygotuj blokadę ekranu swojego telefonu z Androidem.",
+        "description": "Home Assistant zainstaluje aplikację {app}, otworzy logowanie Google w nowej karcie i zaimportuje wynik. Za pierwszym razem pobieranych jest około 270 MB i potrzeba około 1 GB miejsca na dysku.\n\nGoogle prosi o zalogowanie dwa razy: raz do konta i raz po klucz, który odszyfrowuje lokalizacje. Do drugiego logowania przygotuj blokadę ekranu swojego telefonu z Androidem.",
         "data": {
           "remove_app": "Usuń aplikację po zakończeniu"
         },

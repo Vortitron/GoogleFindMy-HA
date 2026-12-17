@@ -1,7 +1,7 @@
 # Home Assistant app "Google Find My Device login".
 #
 # Chromium, Python and one small program (app/login.py); no screen, no remote
-# desktop. The Supervisor builds the image on the user's machine.
+# desktop. .github/workflows/publish-login-app.yml builds and publishes it.
 FROM debian:trixie-slim AS build
 
 RUN apt-get update \
@@ -16,10 +16,9 @@ RUN apt-get update \
  && rm -f /usr/lib/*/libLLVM* /usr/lib/*/libgallium* /usr/lib/*/libz3* \
       /usr/lib/chromium/libVkLayer_khronos_validation.so
 
-COPY app/ /app/
-
 # One layer, so the files removed above do not take space.
 FROM scratch
 COPY --from=build / /
+COPY app/ /app/
 ENV PYTHONUNBUFFERED=1
 CMD ["python3", "/app/login.py"]

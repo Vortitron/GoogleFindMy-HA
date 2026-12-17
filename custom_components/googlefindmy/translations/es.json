@@ -94,7 +94,7 @@
       },
       "login_app": {
         "title": "Iniciar sesión con Google",
-        "description": "Home Assistant instala la aplicación {app}, abre el inicio de sesión de Google en una pestaña nueva e importa el resultado. La primera vez, la instalación tarda unos minutos y necesita unos 3 GB de espacio en disco.\n\nGoogle pide iniciar sesión dos veces: una para la cuenta y otra para la clave que descifra las ubicaciones. Para la segunda, ten a mano el bloqueo de pantalla de tu teléfono Android.",
+        "description": "Home Assistant instala la aplicación {app}, abre el inicio de sesión de Google en una pestaña nueva e importa el resultado. La primera vez se descargan unos 270 MB y se necesita alrededor de 1 GB de espacio en disco.\n\nGoogle pide iniciar sesión dos veces: una para la cuenta y otra para la clave que descifra las ubicaciones. Para la segunda, ten a mano el bloqueo de pantalla de tu teléfono Android.",
         "data": {
           "remove_app": "Eliminar la aplicación después"
         },

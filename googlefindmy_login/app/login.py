@@ -70,6 +70,29 @@ KEY_RECEIVER = """if (window.top === window && location.origin === %s) {
   };
 }"""
 
+# Chromium asks for a passkey or security key in a window of its own, which does
+# not exist without a screen: Google's page would wait for ever. Answer like a
+# user who closes that window, so the page offers the other ways to confirm.
+NO_PASSKEYS = """(() => {
+  const ask = CredentialsContainer.prototype;
+  for (const name of ['get', 'create']) {
+    const original = ask[name];
+    ask[name] = function (options) {
+      if (!options?.publicKey) return original.apply(this, arguments);
+      return new Promise((_, reject) => {
+        options.signal?.addEventListener('abort', () => reject(options.signal.reason));
+        // Offered in the address field only; nobody waits for that one.
+        if (options.mediation === 'conditional') return;
+        setTimeout(() => {
+          window.gfmyResult?.(JSON.stringify({passkey: true}));
+          reject(new DOMException(
+            'The operation either timed out or was not allowed.', 'NotAllowedError'));
+        }, 700);
+      });
+    };
+  }
+})();"""
+
 
 class LoginFailed(Exception):
     """The sign-in ended without a result; the text is shown to the user."""
@@ -167,7 +190,7 @@ class Browser:
         )
         self._session = ClientSession()
         base = f"http://127.0.0.1:{self._port}/json"
-        for attempt in range(120):
+        for attempts_left in reversed(range(120)):
             try:
                 async with self._session.get(f"{base}/version") as answer:
                     version = await answer.json()
@@ -175,7 +198,7 @@ class Browser:
                     page = next(t for t in await answer.json() if t["type"] == "page")
                 break
             except (OSError, StopIteration):
-                if attempt == 119 or self._process.returncode is not None:
+                if not attempts_left or self._process.returncode is not None:
                     raise LoginFailed("The browser did not start.") from None
                 await asyncio.sleep(0.5)
         self._socket = await self._session.ws_connect(
@@ -190,6 +213,7 @@ class Browser:
             "Page.addScriptToEvaluateOnNewDocument",
             source=KEY_RECEIVER % json.dumps(ACCOUNTS),
         )
+        await self.send("Page.addScriptToEvaluateOnNewDocument", source=NO_PASSKEYS)
         await self.send(
             "Network.setUserAgentOverride",
             userAgent=version["User-Agent"].replace("HeadlessChrome", "Chrome"),
@@ -217,8 +241,12 @@ class Browser:
                     answer.set_result(data.get("result", {}))
             elif (method := data.get("method")) == "Page.screencastFrame":
                 self.spawn(self._show(data["params"]))
-            elif method == "Runtime.bindingCalled" and not self.result.done():
-                self.result.set_result(json.loads(data["params"]["payload"]))
+            elif method == "Runtime.bindingCalled":
+                result = json.loads(data["params"]["payload"])
+                if "passkey" in result:
+                    self.spawn(self.tell(passkey=True))
+                elif not self.result.done():
+                    self.result.set_result(result)
             elif method == "Page.javascriptDialogOpening":
                 self.spawn(self.send("Page.handleJavaScriptDialog", accept=True))
         lost = LoginFailed("The browser closed unexpectedly. Please try again.")

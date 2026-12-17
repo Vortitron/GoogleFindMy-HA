@@ -22,15 +22,16 @@ it must not become a dependency on installations without a Supervisor.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 import voluptuous as vol
 from homeassistant import data_entry_flow
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.exceptions import HomeAssistantError
 
@@ -48,7 +49,7 @@ LOGIN_APP_REPOSITORY: Final = "https://github.com/Vortitron/GoogleFindMy-HA#tria
 # The Supervisor puts a hash of the repository in front; a local copy has "local".
 LOGIN_APP_SLUG: Final = "googlefindmy_login"
 # First version without a remote desktop.
-LOGIN_APP_MIN_VERSION: Final = "0.4.0"
+LOGIN_APP_MIN_VERSION: Final = "0.4.1"
 
 # Below this, Chromium can push a small host into swapping. Measured in the app:
 # about 320 MB at the first sign-in page; the pages after it need more.
@@ -139,9 +140,16 @@ def _version_is_current(version: str | None) -> bool:
 class LoginAppRun:
     """One sign-in with the login app, from the store to the bundle."""
 
-    def __init__(self, hass: HomeAssistant, *, remove_afterwards: bool) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        *,
+        remove_afterwards: bool,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> None:
         """Remember what to do with the app once the sign-in is over."""
         self._hass = hass
+        self._on_progress = on_progress
         self._remove_afterwards = remove_afterwards
         self._manager: AddonManager | None = None
         self._options_before: dict[str, Any] | None = None
@@ -166,9 +174,11 @@ class LoginAppRun:
         try:
             info = await self._manager.async_get_addon_info()
             if info.state is AddonState.NOT_INSTALLED:
-                await self._manager.async_schedule_install_addon()
+                with self._watch_download("install"):
+                    await self._manager.async_schedule_install_addon()
             elif info.update_available and not _version_is_current(info.version):
-                await self._manager.async_update_addon()
+                with self._watch_download("update"):
+                    await self._manager.async_update_addon()
             info = await self._manager.async_get_addon_info()
         except AddonError as err:
             raise LoginAppError("login_app_install_failed", str(err)) from err
@@ -177,6 +187,46 @@ class LoginAppRun:
                 "login_app_outdated",
                 f"{self.slug} {info.version} is older than {LOGIN_APP_MIN_VERSION}",
             )
+
+    @contextlib.contextmanager
+    def _watch_download(self, action: str) -> Iterator[None]:
+        """Pass the Supervisor's download progress on while the block runs.
+
+        Only for show: without it, for example on a Home Assistant that has no
+        such job list, the install runs all the same.
+        """
+        unsubscribe: list[Callable[[], None]] = []
+
+        @callback
+        def _changed(job: Any) -> None:
+            if self._on_progress is not None and not job.done:
+                self._on_progress(min(max(job.progress / 100, 0.0), 1.0))
+
+        try:
+            from homeassistant.components.hassio.const import (  # noqa: PLC0415
+                JOBS_COORDINATOR,
+            )
+            from homeassistant.components.hassio.coordinator import (  # noqa: PLC0415
+                JobSubscription,
+            )
+
+            jobs = self._hass.data[JOBS_COORDINATOR]
+            # The Supervisor renamed its jobs together with add-ons to apps.
+            unsubscribe.extend(
+                jobs.subscribe(
+                    JobSubscription(
+                        _changed, name=f"{prefix}_manager_{action}", reference=self.slug
+                    )
+                )
+                for prefix in ("addon", "app")
+            )
+        except (ImportError, KeyError) as err:
+            _LOGGER.debug("No download progress: %s", type(err).__name__)
+        try:
+            yield
+        finally:
+            for stop in unsubscribe:
+                stop()
 
     async def _async_find_app(self) -> str:
         """Return the app's slug; add its repository when no store has it."""
@@ -378,7 +428,9 @@ class LoginAppFlowMixin:
                 errors["base"] = "login_app_low_memory"
             else:
                 self._login_run = LoginAppRun(
-                    self.hass, remove_afterwards=self._login_remove_app
+                    self.hass,
+                    remove_afterwards=self._login_remove_app,
+                    on_progress=getattr(flow, "async_update_progress", None),
                 )
                 return await self.async_step_login_app_install()
 

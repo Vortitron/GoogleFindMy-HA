@@ -53,6 +53,9 @@ def _google(seen: dict[str, Any]) -> Any:
             "<input name=email type=email style='display:block;width:300px;height:40px'>"
             "<input name=password type=password style='display:block;width:300px;height:40px'>"
             "</form><div style='height:3000px'></div>"
+            # A passkey request must fail like a closed dialog, not wait for ever.
+            "<script>navigator.credentials.get({publicKey:{challenge:new Uint8Array(16)}})"
+            ".catch(e=>{document.title='passkey '+e.name})</script>"
             "<script>document.forms[0].onkeydown=e=>{if(e.key==='Enter')document.forms[0].submit()}</script>"
         )
 
@@ -149,6 +152,14 @@ async def _sign_in(tmp_path: Path, shots: Path | None = None) -> dict[str, Any]:
 
         top = 45  # the app's own header line
         await fields(2)
+
+        async def passkey_hint() -> bool:
+            return "choose another way" in await text()
+
+        await _until(passkey_hint, "passkey hint")
+        assert await login.browser.evaluate("document.title") == (
+            "passkey NotAllowedError"
+        )
         await shot("1-sign-in")
         await user.act({"tap": [100, top + 80]})
         await asyncio.sleep(0.3)
