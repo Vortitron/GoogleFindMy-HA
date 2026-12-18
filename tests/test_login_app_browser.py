@@ -52,7 +52,7 @@ def _vault_answer(
     payload = json.dumps([[None, None, None, None, None, rows]])
     frame = ["wrb.fr", "FAvFKc", payload, None, None, None, "generic"]
     if empty:
-        frame = ["wrb.fr", "FAvFKc", None, None, None, [9], "generic"]
+        frame = ["wrb.fr", "FAvFKc", None, None, None, [16], "generic"]
     chunks = [
         [["di", 42]],
         [frame],
@@ -188,16 +188,29 @@ def _google(
             rows.append(["gaia.l.a", 1, "Ann", address, photo, 1, 1, 0, None, 1, "17"])
         return aiohttp_web.json_response(["gaia.l.a.r", rows])
 
+    # Find Hub signs in on its own: the session of step 2 does not count. After
+    # that sign-in the page keeps it itself, not in a cookie, and only the page's
+    # own requests are answered. With "cookie" and "late" the stand-in behaves
+    # like a browser whose session Find Hub accepts, where anyone may ask.
+    with_cookie = extra in ("cookie", "late")
+    batch = "/android/find/_/BoqWebFindMyDeviceUi/data/batchexecute"
+
     async def find_hub(request: Any) -> Any:
-        """Find Hub signs in on its own: the session of step 2 does not count."""
         assert request.cookies.get("SID") == "signed-in"
         seen["find_hub"] = True
-        if "FH" not in request.cookies:
+        token = request.query.get("access_token")
+        if token is None and "FH" not in request.cookies:
             raise aiohttp_web.HTTPFound("/o/oauth2/cl")
+        own_request = ""
+        if token is not None:
+            own_request = (
+                f"fetch('{batch}?rpcids=WZfWSd%2CFAvFKc&rt=c',{{method:'POST',"
+                f"headers:{{Authorization:'Bearer {token}'}},body:'page'}})"
+            )
         # The data of the page arrives later than the page.
         return _html(
             "devices<script>setTimeout(()=>{window.WIZ_global_data="
-            "{FdrFJe:'-12',cfb2h:'build',SNlM0e:'at:1'}},700)</script>"
+            f"{{FdrFJe:'-12',cfb2h:'build',SNlM0e:'at:1'}};{own_request}}},700)</script>"
         )
 
     async def find_hub_sign_in(_request: Any) -> Any:
@@ -215,24 +228,33 @@ def _google(
     async def find_hub_done(request: Any) -> Any:
         form = await request.post()
         seen["find_hub_account"] = form["email"]
-        answer = aiohttp_web.HTTPFound("/android/find/")
         whose = "own" if form["email"] == "ann@example.com" else "other"
+        if not with_cookie:
+            raise aiohttp_web.HTTPFound(
+                f"/android/find/?device=1&rs=1&access_token={whose}"
+            )
+        answer = aiohttp_web.HTTPFound("/android/find/")
         answer.headers.add("Set-Cookie", f"FH={whose}; Path=/; HttpOnly")
         raise answer
 
     async def vault_versions(request: Any) -> Any:
-        form = await request.post()
-        assert (form["at"], request.query["f.sid"]) == ("at:1", "-12")
-        assert json.loads(form["f.req"]) == [[["FAvFKc", "[]", None, "generic"]]]
         if extra == "refused":
             raise aiohttp_web.HTTPForbidden
         seen["asked"] = seen.get("asked", 0) + 1
-        # Right after the sign-in Google may answer without keys.
-        if extra == "empty" or (extra == "late" and seen["asked"] < 3):  # noqa: PLR2004
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if not token:  # the app's own request
+            form = await request.post()
+            assert (form["at"], request.query["f.sid"]) == ("at:1", "-12")
+            assert json.loads(form["f.req"]) == [[["FAvFKc", "[]", None, "generic"]]]
+        whose = token or request.cookies.get("FH")
+        # Refused without a sign-in; right after one the answer may be empty too.
+        if (
+            whose is None or extra == "empty" or (extra == "late" and seen["asked"] < 3)  # noqa: PLR2004
+        ):
             return aiohttp_web.Response(text=_vault_answer(empty=True))
-        own = request.cookies["FH"] == "own"
+        seen["told_the_page"] = bool(token)
         return aiohttp_web.Response(
-            text=_vault_answer(shared_key=KEY if own else b"o" * 32)
+            text=_vault_answer(shared_key=KEY if whose == "own" else b"o" * 32)
         )
 
     app = aiohttp_web.Application()
@@ -248,9 +270,7 @@ def _google(
             aiohttp_web.get("/android/find/", find_hub),
             aiohttp_web.get("/o/oauth2/cl", find_hub_sign_in),
             aiohttp_web.post("/o/done", find_hub_done),
-            aiohttp_web.post(
-                "/android/find/_/BoqWebFindMyDeviceUi/data/batchexecute", vault_versions
-            ),
+            aiohttp_web.post(batch, vault_versions),
             aiohttp_web.get("/encryption/unlock/android", unlock),
         ]
     )
@@ -520,9 +540,13 @@ def test_accounts_of_the_browser() -> None:
 async def test_extra_keys_after_one_more_sign_in(
     tmp_path: Path, socket_enabled: None
 ) -> None:
-    """Ticked on the page: Find Hub's own sign-in, then the versions it holds."""
+    """Ticked on the page: Find Hub's own sign-in, then the versions it holds.
+
+    The app's own request is refused there; it reads what the page is told.
+    """
     run = await _sign_in(tmp_path, extra="fetch")
     _check(run, versions=True)
+    assert run["seen"]["told_the_page"]
     assert run["seen"]["saved_before"]
     assert run["seen"]["find_hub_account"] == "ann@example.com"
     assert run["note"] == "Extra tracker keys: 2."
@@ -531,13 +555,17 @@ async def test_extra_keys_after_one_more_sign_in(
 
 @needs_chrome
 @pytest.mark.asyncio
-async def test_extra_keys_are_asked_for_again(
-    tmp_path: Path, socket_enabled: None
+@pytest.mark.parametrize(("extra", "asked"), [("cookie", 1), ("late", 3)])
+async def test_extra_keys_where_the_session_is_accepted(
+    tmp_path: Path, socket_enabled: None, extra: str, asked: int
 ) -> None:
-    """An answer without keys right after the sign-in is not the last word."""
-    run = await _sign_in(tmp_path, extra="late")
+    """Where Find Hub accepts the session, the app's own request brings them.
+
+    An answer without keys right after the sign-in is not the last word there.
+    """
+    run = await _sign_in(tmp_path, extra=extra)
     _check(run, versions=True)
-    assert run["seen"]["asked"] == 3  # noqa: PLR2004
+    assert run["seen"]["asked"] == asked
 
 
 @needs_chrome
@@ -590,7 +618,7 @@ def test_key_versions_are_what_the_integration_reads() -> None:
     assert module.key_versions(_vault_answer(foreign_key=True), KEY.hex()) == found
     assert module.key_versions(answer, bytes(32).hex()) == {}
     # An answer without keys says so, with Google's reason and no value.
-    with pytest.raises(module.NoKeys, match=r"^\[null,null,null,\[9\],text7\]$"):
+    with pytest.raises(module.NoKeys, match=r"^\[null,null,null,\[16\],text7\]$"):
         module.key_versions(_vault_answer(empty=True), KEY.hex())
     assert module.outline(["secret", 12345, [True, None, 7]]) == (
         "[text6,int,[bool,null,7]]"

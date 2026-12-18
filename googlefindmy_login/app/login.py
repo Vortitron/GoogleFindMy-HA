@@ -11,6 +11,7 @@ Nothing here logs a token, a key, an address or anything that is typed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -51,6 +52,8 @@ OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
 CHROMIUM = shutil.which("chromium") or "chromium"
 
+# A data request of Google's pages, with the names of what it asks for.
+VERSIONS_REQUEST = re.compile(r"/batchexecute\?(?:[^#]*&)?rpcids=([\w,%]+)")
 ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+")
 
 # Where the account address shows on Google's pages after the sign-in.
@@ -361,7 +364,9 @@ class Browser:
         self.viewer: web.WebSocketResponse | None = None
         self.size = (420, 720)
         self._receiver: str | None = None
-        self.calls: dict[str, list[Any]] = {}  # TRIAL ONLY, see trace()
+        # Step 3: the answers Google's page gets to its own requests for the keys.
+        self.versions: asyncio.Queue[str] = asyncio.Queue()
+        self._versions_asked: set[str] = set()
 
     async def start(self, language: str, scale: float = 1) -> None:
         """Start Chromium with an empty profile, as a user without rights."""
@@ -441,7 +446,7 @@ class Browser:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _read(self) -> None:  # noqa: PLR0912 - TRIAL ONLY branches
+    async def _read(self) -> None:
         async for message in self._socket:
             data = json.loads(message.data)
             if (answer := self._answers.pop(data.get("id"), None)) is not None:
@@ -455,40 +460,44 @@ class Browser:
                     self.spawn(self.tell(passkey=True))
                 else:
                     self._results.put_nowait(result)
-            elif method == "Network.requestWillBeSent":  # TRIAL ONLY
-                url = data["params"]["request"]["url"]
-                if "/batchexecute" in url:
-                    names = re.findall(r"[?&]rpcids=([\w,]{1,40})", url)
-                    self.calls[data["params"]["requestId"]] = [
-                        names[0] if names else "?", "-", "-",
-                    ]  # fmt: skip
-            elif method == "Network.responseReceived":  # TRIAL ONLY
-                if (call := self.calls.get(data["params"]["requestId"])) is not None:
-                    call[1] = data["params"]["response"]["status"]
-            elif method == "Network.loadingFinished":  # TRIAL ONLY
-                if data["params"]["requestId"] in self.calls:
-                    self.spawn(self._measure(data["params"]["requestId"]))
             elif method == "Page.javascriptDialogOpening":
                 self.spawn(self.send("Page.handleJavaScriptDialog", accept=True))
+            elif method in ("Network.requestWillBeSent", "Network.loadingFinished"):
+                self._note_request(method, data["params"])
         lost = LoginFailed("The browser closed unexpectedly. Please try again.")
         for answer in self._answers.values():
             if not answer.done():
                 answer.set_exception(lost)
         self._results.put_nowait({"lost": True})
 
-    async def _measure(self, request: str) -> None:
-        """TRIAL ONLY: note the length of an answer, not the answer."""
-        try:
-            body = await self.send("Network.getResponseBody", requestId=request)
-            self.calls[request][2] = len(str(body.get("body", "")))
-        except Exception:  # noqa: BLE001 - only a measurement
-            self.calls[request][2] = "?"
+    def _note_request(self, method: str, params: dict[str, Any]) -> None:
+        """Follow the requests for the versions of the owner key (step 3)."""
+        request = str(params.get("requestId"))
+        if method == "Network.requestWillBeSent":
+            asked = VERSIONS_REQUEST.search(params["request"]["url"])
+            if asked and "FAvFKc" in re.split(",|%2C", asked[1]):
+                self._versions_asked.add(request)
+        elif request in self._versions_asked:
+            self._versions_asked.discard(request)
+            self.spawn(self._take_versions(request))
 
-    def trace(self) -> str:
-        """TRIAL ONLY: the page's data requests as name, status and length."""
-        return "; ".join(
-            " ".join(str(part) for part in call) for call in self.calls.values()
-        )[:900]
+    async def _take_versions(self, request: str) -> None:
+        answer = await self.send("Network.getResponseBody", requestId=request)
+        body = answer.get("body")
+        if isinstance(body, str) and body:
+            if answer.get("base64Encoded"):
+                body = b64decode(body).decode("utf-8", "replace")
+            LOG.info("Step 3 (TRIAL): copied an answer of %d characters", len(body))
+            self.versions.put_nowait(body)
+
+    async def watch_versions(self) -> None:
+        """Take a copy of what Google's page is told about the owner key.
+
+        The Find Hub page asks for the versions itself while it loads. After its
+        own sign-in only the page can: the sign-in is kept in the page and not
+        in the browser's cookies, so a request of ours is refused.
+        """
+        await self.send("Network.enable")
 
     async def receive_keys(self) -> None:
         """Take what the pages opened from now on hand to the Android app."""
@@ -781,7 +790,7 @@ class Login:
         why = "something went wrong."
         try:
             await self.browser.forget_keys()
-            await self.browser.send("Network.enable")  # TRIAL ONLY
+            await self.browser.watch_versions()
             await self.report(step=3)
             LOG.info("Step 3: waiting for the sign-in on Find Hub")
             async with asyncio.timeout(VERSIONS_LIMIT_S):
@@ -799,19 +808,28 @@ class Login:
             if found
             else f"No extra tracker keys: {why}"
         )
-        LOG.info("Step 3: data requests (TRIAL): %s", self.browser.trace())
         LOG.info("Step 3 is over. %s", self.note)
         return found
 
     async def _ask_for_versions(
         self, shared_key: str
     ) -> tuple[dict[str, dict[str, Any]], str]:
-        """Ask the Find Hub page until it answers; return the keys or the reason."""
+        """Return the versions of the owner key, or the reason there are none.
+
+        Two sources. The page's own request, which `watch_versions` copies: the
+        only one that works after Find Hub's own sign-in. And a request of ours,
+        as the Docker login helper makes it, for a browser whose session Find
+        Hub accepts.
+        """
         fetch = FETCH_VERSIONS % json.dumps(FIND_HUB_URL.partition("?")[0])
+        holds_none = "Google holds none that this account's key opens."
         give_up = math.inf
-        again = False
-        asked = 0
         while not self.skipped.is_set():
+            while not self.browser.versions.empty():
+                with contextlib.suppress(LookupError, TypeError, ValueError):
+                    return key_versions(
+                        self.browser.versions.get_nowait(), shared_key
+                    ), holds_none
             # Anything but text or a number: not there yet, or just leaving.
             answer = await self.browser.evaluate(fetch)
             if isinstance(answer, int | float):
@@ -819,37 +837,18 @@ class Login:
             if not isinstance(answer, str):
                 await asyncio.sleep(0.5)
                 continue
-            asked += 1
             try:
-                found = key_versions(answer, shared_key)
+                return key_versions(answer, shared_key), holds_none
             except NoKeys as err:
-                state = await self.browser.evaluate(
-                    "document.readyState + ' ' + location.pathname + ' ' +"
-                    " [...new URLSearchParams(location.search).keys()].join(',')"
-                )
-                LOG.info(
-                    "Step 3 (TRIAL): ask %d, page %s, so far: %s",
-                    asked,
-                    re.sub(r"[^\w/, -]", "?", str(state))[:80],
-                    self.browser.trace(),
-                )
-                # Right after the sign-in the page may not be ready to be asked.
+                # Refused, or the page is not ready to be asked. Its own request
+                # may still bring the keys.
                 if give_up == math.inf:
                     give_up = time.monotonic() + NO_KEYS_RETRY_S
-                    LOG.info("Step 3: an answer without keys, %s; asking again", err)
-                elif time.monotonic() > give_up and not again:
-                    again = True  # TRIAL ONLY: a page opened anew may be settled
-                    LOG.info("Step 3 (TRIAL): opening the Find Hub page anew")
-                    await self.browser.send(
-                        "Page.navigate", url=FIND_HUB_URL.partition("?")[0]
-                    )
-                    give_up = time.monotonic() + NO_KEYS_RETRY_S
+                    LOG.info("Step 3: an answer without keys, %s; waiting", err)
                 elif time.monotonic() > give_up:
                     LOG.info("Step 3: still an answer without keys, %s", err)
                     return {}, "Google returned none for this sign-in."
                 await asyncio.sleep(NO_KEYS_PAUSE_S)
-                continue
-            return found, "Google holds none that this account's key opens."
         return {}, "the step was skipped."
 
     async def _check_account(self, expected: set[str]) -> None:
