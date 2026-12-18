@@ -27,8 +27,13 @@ KEY = bytes(range(32))
 OWNER_KEYS = {1: b"a" * 32, 2: b"b" * 32}
 
 
-def _vault_answer(*, foreign_key: bool = False, shared_key: bytes = KEY) -> str:
-    """Return what Google's Find Hub page gets, with one entry nobody asked for."""
+def _vault_answer(
+    *, foreign_key: bool = False, shared_key: bytes = KEY, empty: bool = False
+) -> str:
+    """Return what Google's Find Hub page gets, with one entry nobody asked for.
+
+    ``empty``: the answer a real sign-in got at first, a frame without a payload.
+    """
     from Cryptodome.Cipher import AES  # noqa: PLC0415
 
     def locked(key: bytes, shared_key: bytes) -> str:
@@ -45,9 +50,12 @@ def _vault_answer(*, foreign_key: bool = False, shared_key: bytes = KEY) -> str:
     if foreign_key:
         rows.append([locked(b"c" * 32, b"x" * 32), 3, "finder_hw", 1, None])
     payload = json.dumps([[None, None, None, None, None, rows]])
+    frame = ["wrb.fr", "FAvFKc", payload, None, None, None, "generic"]
+    if empty:
+        frame = ["wrb.fr", "FAvFKc", None, None, None, [9], "generic"]
     chunks = [
         [["di", 42]],
-        [["wrb.fr", "FAvFKc", payload, None, None, None, "generic"]],
+        [frame],
         [["af.httprm", 41, "-1", 7]],
     ]
     lines = [json.dumps(chunk, separators=(",", ":")) for chunk in chunks]
@@ -218,6 +226,10 @@ def _google(
         assert json.loads(form["f.req"]) == [[["FAvFKc", "[]", None, "generic"]]]
         if extra == "refused":
             raise aiohttp_web.HTTPForbidden
+        seen["asked"] = seen.get("asked", 0) + 1
+        # Right after the sign-in Google may answer without keys.
+        if extra == "empty" or (extra == "late" and seen["asked"] < 3):  # noqa: PLR2004
+            return aiohttp_web.Response(text=_vault_answer(empty=True))
         own = request.cookies["FH"] == "own"
         return aiohttp_web.Response(
             text=_vault_answer(shared_key=KEY if own else b"o" * 32)
@@ -276,6 +288,7 @@ async def _sign_in(
     module.SIGN_IN_URL = f"{module.ACCOUNTS}/EmbeddedSetup"
     module.SIGNED_IN_URL = f"{module.ACCOUNTS}/myaccount"
     module.FIND_HUB_URL = f"{module.ACCOUNTS}/android/find/"
+    module.NO_KEYS_RETRY_S, module.NO_KEYS_PAUSE_S = 3, 1
     module.exchange_token = lambda address, token, _id: (
         f"aas_et/{address}/{token}",
         address,
@@ -518,11 +531,23 @@ async def test_extra_keys_after_one_more_sign_in(
 
 @needs_chrome
 @pytest.mark.asyncio
+async def test_extra_keys_are_asked_for_again(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """An answer without keys right after the sign-in is not the last word."""
+    run = await _sign_in(tmp_path, extra="late")
+    _check(run, versions=True)
+    assert run["seen"]["asked"] == 3  # noqa: PLR2004
+
+
+@needs_chrome
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("extra", "why"),
     [
         ("skip", "the step was skipped."),
         ("refused", "Google answered 403."),
+        ("empty", "Google returned none for this sign-in."),
         ("other", "Google holds none that this account's key opens."),
     ],
 )
@@ -564,6 +589,12 @@ def test_key_versions_are_what_the_integration_reads() -> None:
     # A version locked with another key is of no use and is left out.
     assert module.key_versions(_vault_answer(foreign_key=True), KEY.hex()) == found
     assert module.key_versions(answer, bytes(32).hex()) == {}
+    # An answer without keys says so, with Google's reason and no value.
+    with pytest.raises(module.NoKeys, match=r"^\[null,null,null,\[9\],text7\]$"):
+        module.key_versions(_vault_answer(empty=True), KEY.hex())
+    assert module.outline(["secret", 12345, [True, None, 7]]) == (
+        "[text6,int,[bool,null,7]]"
+    )
     # An answer in another form is named for the log, without anything from it.
     with pytest.raises(LookupError, match=r"^\d+ \['di', 'er'\]$"):
         module.key_versions('3\n[["di",42],["er",null,"secret"]]\n', KEY.hex())

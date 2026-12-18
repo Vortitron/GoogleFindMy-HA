@@ -44,6 +44,10 @@ DEVTOOLS_PORT = 9333
 TIME_LIMIT_S = 15 * 60
 ACCOUNT_CHECK_LIMIT_S = 20
 VERSIONS_LIMIT_S = 5 * 60
+# How long an answer without keys is asked for again, and how often.
+NO_KEYS_RETRY_S = 45
+NO_KEYS_PAUSE_S = 3
+OUTLINED_BELOW = 1000  # numbers an outline shows; larger ones could be ids
 KEY_BYTES = 32
 CHROMIUM = shutil.which("chromium") or "chromium"
 
@@ -212,25 +216,57 @@ def shape(vault_keys: Any) -> str:
         return type(vault_keys).__name__
 
 
+class NoKeys(LookupError):
+    """Google answered without a list of keys; the text outlines the answer."""
+
+
+def outline(value: Any) -> str:
+    """Describe an answer without its values: text becomes its length.
+
+    Small numbers stay, because Google's reason for an empty answer is one.
+    """
+    if isinstance(value, list):
+        return "[" + ",".join(outline(item) for item in value[:8]) + "]"
+    if isinstance(value, str):
+        return f"text{len(value)}"
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and abs(value) < OUTLINED_BELOW
+    ):
+        return str(value)
+    return "null" if value is None else type(value).__name__
+
+
 def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
     """Return every version of the owner key, still locked with the shared key.
 
     Trackers can use a newer version than the one Google serves elsewhere. The
     result is the field ``owner_key_versions`` of the integration. A version the
-    shared key does not open is left out; an answer in another form raises
-    ``LookupError`` with the names in it, never a value.
+    shared key does not open is left out. An answer without a list of keys
+    raises ``NoKeys``, one in another form ``LookupError``; their texts name
+    what is in the answer, never a value.
     """
     from Cryptodome.Cipher import AES  # noqa: PLC0415
 
     # Lines of JSON between lines that only hold a length.
     chunks = [json.loads(line) for line in answer.splitlines() if line[:2] == "[["]
     items = [item for chunk in chunks for item in chunk if item]
-    payload = next((i[2] for i in items if i[:2] == ["wrb.fr", "FAvFKc"]), None)
-    if not isinstance(payload, str):
+    frame = next((i for i in items if i[:2] == ["wrb.fr", "FAvFKc"]), None)
+    if frame is None or len(frame) < 3:  # noqa: PLR2004 - tag, name, payload
         names = [str(item[0])[:12] for item in items]
         raise LookupError(re.sub(r"[^\w.,' \[\]]", "?", f"{len(answer)} {names}")[:80])
+    if not isinstance(frame[2], str) or not frame[2]:
+        raise NoKeys(outline(frame[2:])[:80])
+    inner = json.loads(frame[2])
+    try:
+        rows = inner[0][5]
+    except (LookupError, TypeError):
+        rows = None
+    if not isinstance(rows, list) or not rows:
+        raise NoKeys(outline(inner)[:80])
     found: dict[str, dict[str, Any]] = {}
-    for key, version, domain, epoch, *_ in json.loads(payload)[0][5]:
+    for key, version, domain, epoch, *_ in rows:
         if domain != "finder_hw" or int(version) < 1:
             continue
         blob = b64decode(key, validate=True)
@@ -325,6 +361,7 @@ class Browser:
         self.viewer: web.WebSocketResponse | None = None
         self.size = (420, 720)
         self._receiver: str | None = None
+        self.calls: dict[str, list[Any]] = {}  # TRIAL ONLY, see trace()
 
     async def start(self, language: str, scale: float = 1) -> None:
         """Start Chromium with an empty profile, as a user without rights."""
@@ -404,7 +441,7 @@ class Browser:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _read(self) -> None:
+    async def _read(self) -> None:  # noqa: PLR0912 - TRIAL ONLY branches
         async for message in self._socket:
             data = json.loads(message.data)
             if (answer := self._answers.pop(data.get("id"), None)) is not None:
@@ -418,6 +455,19 @@ class Browser:
                     self.spawn(self.tell(passkey=True))
                 else:
                     self._results.put_nowait(result)
+            elif method == "Network.requestWillBeSent":  # TRIAL ONLY
+                url = data["params"]["request"]["url"]
+                if "/batchexecute" in url:
+                    names = re.findall(r"[?&]rpcids=([\w,]{1,40})", url)
+                    self.calls[data["params"]["requestId"]] = [
+                        names[0] if names else "?", "-", "-",
+                    ]  # fmt: skip
+            elif method == "Network.responseReceived":  # TRIAL ONLY
+                if (call := self.calls.get(data["params"]["requestId"])) is not None:
+                    call[1] = data["params"]["response"]["status"]
+            elif method == "Network.loadingFinished":  # TRIAL ONLY
+                if data["params"]["requestId"] in self.calls:
+                    self.spawn(self._measure(data["params"]["requestId"]))
             elif method == "Page.javascriptDialogOpening":
                 self.spawn(self.send("Page.handleJavaScriptDialog", accept=True))
         lost = LoginFailed("The browser closed unexpectedly. Please try again.")
@@ -425,6 +475,20 @@ class Browser:
             if not answer.done():
                 answer.set_exception(lost)
         self._results.put_nowait({"lost": True})
+
+    async def _measure(self, request: str) -> None:
+        """TRIAL ONLY: note the length of an answer, not the answer."""
+        try:
+            body = await self.send("Network.getResponseBody", requestId=request)
+            self.calls[request][2] = len(str(body.get("body", "")))
+        except Exception:  # noqa: BLE001 - only a measurement
+            self.calls[request][2] = "?"
+
+    def trace(self) -> str:
+        """TRIAL ONLY: the page's data requests as name, status and length."""
+        return "; ".join(
+            " ".join(str(part) for part in call) for call in self.calls.values()
+        )[:900]
 
     async def receive_keys(self) -> None:
         """Take what the pages opened from now on hand to the Android app."""
@@ -713,44 +777,80 @@ class Login:
         browser's session of step 2, so the user signs in there once more. Never
         raises: the sign-in is complete without these keys.
         """
-        browser = self.browser
         found: dict[str, dict[str, Any]] = {}
-        why = "Google holds none that this account's key opens."
-        fetch = FETCH_VERSIONS % json.dumps(FIND_HUB_URL.partition("?")[0])
-        answer: Any = None
+        why = "something went wrong."
         try:
-            await browser.forget_keys()
+            await self.browser.forget_keys()
+            await self.browser.send("Network.enable")  # TRIAL ONLY
             await self.report(step=3)
             LOG.info("Step 3: waiting for the sign-in on Find Hub")
             async with asyncio.timeout(VERSIONS_LIMIT_S):
-                await browser.send("Page.navigate", url=FIND_HUB_URL)
-                # Anything but text or a number: not there yet, or just leaving.
-                while not self.skipped.is_set():
-                    answer = await browser.evaluate(fetch)
-                    if isinstance(answer, str | int | float):
-                        break
-                    await asyncio.sleep(0.5)
-            if self.skipped.is_set():
-                why = "the step was skipped."
-            elif isinstance(answer, str):
-                found = key_versions(answer, shared_key)
-            else:
-                why = f"Google answered {int(answer)}."
-        except LookupError as err:
+                await self.browser.send("Page.navigate", url=FIND_HUB_URL)
+                found, why = await self._ask_for_versions(shared_key)
+        except (LookupError, TypeError, ValueError) as err:
             LOG.info("Step 3: an answer in another form, %s", err)
             why = "Google's answer had another form than expected."
         except TimeoutError:
             why = "the sign-in on Find Hub took too long."
         except Exception as err:  # noqa: BLE001 - an extra; no text, see above
             LOG.info("Step 3: %s", type(err).__name__)
-            why = "something went wrong."
         self.note = (
             f"Extra tracker keys: {len(found)}."
             if found
             else f"No extra tracker keys: {why}"
         )
+        LOG.info("Step 3: data requests (TRIAL): %s", self.browser.trace())
         LOG.info("Step 3 is over. %s", self.note)
         return found
+
+    async def _ask_for_versions(
+        self, shared_key: str
+    ) -> tuple[dict[str, dict[str, Any]], str]:
+        """Ask the Find Hub page until it answers; return the keys or the reason."""
+        fetch = FETCH_VERSIONS % json.dumps(FIND_HUB_URL.partition("?")[0])
+        give_up = math.inf
+        again = False
+        asked = 0
+        while not self.skipped.is_set():
+            # Anything but text or a number: not there yet, or just leaving.
+            answer = await self.browser.evaluate(fetch)
+            if isinstance(answer, int | float):
+                return {}, f"Google answered {int(answer)}."
+            if not isinstance(answer, str):
+                await asyncio.sleep(0.5)
+                continue
+            asked += 1
+            try:
+                found = key_versions(answer, shared_key)
+            except NoKeys as err:
+                state = await self.browser.evaluate(
+                    "document.readyState + ' ' + location.pathname + ' ' +"
+                    " [...new URLSearchParams(location.search).keys()].join(',')"
+                )
+                LOG.info(
+                    "Step 3 (TRIAL): ask %d, page %s, so far: %s",
+                    asked,
+                    re.sub(r"[^\w/, -]", "?", str(state))[:80],
+                    self.browser.trace(),
+                )
+                # Right after the sign-in the page may not be ready to be asked.
+                if give_up == math.inf:
+                    give_up = time.monotonic() + NO_KEYS_RETRY_S
+                    LOG.info("Step 3: an answer without keys, %s; asking again", err)
+                elif time.monotonic() > give_up and not again:
+                    again = True  # TRIAL ONLY: a page opened anew may be settled
+                    LOG.info("Step 3 (TRIAL): opening the Find Hub page anew")
+                    await self.browser.send(
+                        "Page.navigate", url=FIND_HUB_URL.partition("?")[0]
+                    )
+                    give_up = time.monotonic() + NO_KEYS_RETRY_S
+                elif time.monotonic() > give_up:
+                    LOG.info("Step 3: still an answer without keys, %s", err)
+                    return {}, "Google returned none for this sign-in."
+                await asyncio.sleep(NO_KEYS_PAUSE_S)
+                continue
+            return found, "Google holds none that this account's key opens."
+        return {}, "the step was skipped."
 
     async def _check_account(self, expected: set[str]) -> None:
         """End the sign-in if the browser is signed in to another account.
