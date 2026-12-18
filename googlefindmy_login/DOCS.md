@@ -24,8 +24,8 @@ at any time before you enter the screen lock.
 After the screen lock the app then opens Google's Find Hub page, which asks you
 to sign in once more: it has a sign-in of its own. Use the same account. The
 keys are fetched as soon as you are in. **Skip this step** ends it without
-them, and your sign-in is saved before the step starts, so nothing in it can
-cost you the sign-in.
+them. Nothing in this step can cost you the sign-in: if it fails or takes
+longer than five minutes, the sign-in is handed over without the extra keys.
 
 This step has not been tested with a real Google account yet.
 

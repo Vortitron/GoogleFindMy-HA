@@ -452,8 +452,8 @@ async def _sign_in(
                 return "Extra step" in await text()
 
             await _until(third_step, "the extra step")
-            # The sign-in is on disk before the extra step begins.
-            seen["saved_before"] = "shared_key" in output.read_text()
+            # Nothing lies in /share while the user is still signing in.
+            seen["saved_before"] = output.exists()
             await _until(
                 lambda: login.browser.evaluate("document.title === 'mm undefined'"),
                 "Find Hub's own sign-in page",
@@ -547,7 +547,7 @@ async def test_extra_keys_after_one_more_sign_in(
     run = await _sign_in(tmp_path, extra="fetch")
     _check(run, versions=True)
     assert run["seen"]["told_the_page"]
-    assert run["seen"]["saved_before"]
+    assert not run["seen"]["saved_before"]
     assert run["seen"]["find_hub_account"] == "ann@example.com"
     assert run["note"] == "Extra tracker keys: 2."
     assert run["note"] in run["page"]
@@ -585,7 +585,7 @@ async def test_sign_in_is_complete_without_the_extra_keys(
     """The extra step can be skipped or fail, and costs nothing but its keys."""
     run = await _sign_in(tmp_path, extra=extra)
     _check(run)
-    assert run["seen"]["saved_before"]
+    assert not run["seen"]["saved_before"]
     assert run["note"] == f"No extra tracker keys: {why}"
     assert run["note"] in run["page"]
 

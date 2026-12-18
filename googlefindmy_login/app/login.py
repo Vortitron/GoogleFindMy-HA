@@ -725,11 +725,12 @@ class Login:
         """Run the sign-in once the page has been opened."""
         async with asyncio.timeout(TIME_LIMIT_S):
             result = await self._sign_in()
-        # Saved before the optional step, so that nothing there can cost it.
-        save(result, self.output)
+        # The optional step never raises, so it cannot cost the sign-in. The file
+        # is written once, at the very end: the integration watches /share, and
+        # the result must not lie there while the user is still signing in.
         if self.extra and (versions := await self._extra_keys(result["shared_key"])):
             result["owner_key_versions"] = versions
-            save(result, self.output)
+        save(result, self.output)
 
     async def _sign_in(self) -> dict[str, Any]:
         """Steps 1 and 2: the account token and the Find Hub key."""
