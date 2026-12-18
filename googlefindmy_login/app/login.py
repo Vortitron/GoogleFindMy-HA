@@ -106,10 +106,13 @@ KEY_RECEIVER = """if (window.top === window && location.origin === %s) {
 }"""
 
 # Asks Google's Find Hub page for every version of the owner key, the way the page
-# itself does. ``null`` while the page is still loading. Like FETCH_SCRIPT in the
-# integration's KeyBackup/vault_web_api.py, which describes the answer.
+# itself does. ``null`` until that page is there: Google passes through other
+# pages on the way, and each has such data of its own. A number is the status of
+# a refusal. Like FETCH_SCRIPT in the integration's KeyBackup/vault_web_api.py,
+# which describes the answer.
 FETCH_VERSIONS = """(async () => {
   const page = window.WIZ_global_data;
+  if (!location.href.startsWith(%s) || document.readyState === 'loading') return null;
   if (!page?.FdrFJe || !page.cfb2h || !page.SNlM0e) return null;
   const query = new URLSearchParams({
     rpcids: 'FAvFKc', 'source-path': '/android/find/', 'f.sid': page.FdrFJe,
@@ -122,7 +125,7 @@ FETCH_VERSIONS = """(async () => {
         'f.req': JSON.stringify([[['FAvFKc', '[]', null, 'generic']]]), at: page.SNlM0e,
       }),
     });
-  return answer.ok ? await answer.text() : '';
+  return answer.ok ? await answer.text() : answer.status;
 })()"""
 
 # Chromium asks for a passkey or security key in a window of its own, which does
@@ -203,18 +206,18 @@ def key_versions(answer: str, shared_key: str) -> dict[str, dict[str, Any]]:
 
     Trackers can use a newer version than the one Google serves elsewhere. The
     result is the field ``owner_key_versions`` of the integration. A version the
-    shared key does not open is left out; any other surprise raises.
+    shared key does not open is left out; an answer in another form raises
+    ``LookupError`` with the names in it, never a value.
     """
     from Cryptodome.Cipher import AES  # noqa: PLC0415
 
     # Lines of JSON between lines that only hold a length.
     chunks = [json.loads(line) for line in answer.splitlines() if line[:2] == "[["]
-    payload = next(
-        item[2]
-        for chunk in chunks
-        for item in chunk
-        if item[:2] == ["wrb.fr", "FAvFKc"]
-    )
+    items = [item for chunk in chunks for item in chunk if item]
+    payload = next((i[2] for i in items if i[:2] == ["wrb.fr", "FAvFKc"]), None)
+    if not isinstance(payload, str):
+        names = [str(item[0])[:12] for item in items]
+        raise LookupError(re.sub(r"[^\w.,' \[\]]", "?", f"{len(answer)} {names}")[:80])
     found: dict[str, dict[str, Any]] = {}
     for key, version, domain, epoch, *_ in json.loads(payload)[0][5]:
         if domain != "finder_hw" or int(version) < 1:
@@ -647,14 +650,21 @@ class Login:
         await self.report(step=3)
         found: dict[str, dict[str, Any]] = {}
         why = "none of them opens"
+        fetch = FETCH_VERSIONS % json.dumps(FIND_HUB_URL.partition("?")[0])
         try:
             async with asyncio.timeout(VERSIONS_LIMIT_S):
                 await self.browser.send("Page.navigate", url=FIND_HUB_URL)
-                while not isinstance(
-                    answer := await self.browser.evaluate(FETCH_VERSIONS), str
-                ):
+                while (answer := await self.browser.evaluate(fetch)) is None:
                     await asyncio.sleep(0.5)
-            found = key_versions(answer, shared_key)
+            if isinstance(answer, str):
+                found = key_versions(answer, shared_key)
+            else:
+                why = f"Google answered {int(answer)}"
+        except LookupError as err:
+            why = f"another form, {err}"
+        except TimeoutError:
+            here = str(await self.browser.evaluate("location.host + location.pathname"))
+            why = f"no Find Hub page, but {re.sub(r'[^\w./-]', '?', here)[:60]}"
         except Exception as err:  # noqa: BLE001 - an extra; no text, see above
             why = type(err).__name__
         LOG.info("Versions of the owner key: %s", len(found) or why)

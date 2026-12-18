@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -93,6 +94,12 @@ PATTERN = (
 )
 
 
+# Every page of Google carries such data, with values of its own.
+OTHER_PAGE_DATA = (
+    "<script>window.WIZ_global_data={FdrFJe:'1',cfb2h:'other',SNlM0e:'x'}</script>"
+)
+
+
 def _google(seen: dict[str, Any], *, pattern: bool, versions: bool) -> Any:
     """Return an app with the pages the login visits."""
 
@@ -148,9 +155,9 @@ def _google(seen: dict[str, Any], *, pattern: bool, versions: bool) -> Any:
         }
         give = f"mm.setVaultSharedKeys('', {json.dumps(json.dumps(vault))})"
         if pattern:
-            return _html(PATTERN.replace("GIVE", give))
+            return _html(OTHER_PAGE_DATA + PATTERN.replace("GIVE", give))
         return _html(
-            "<h1 style='height:60px;margin:0'>PIN</h1>"
+            f"{OTHER_PAGE_DATA}<h1 style='height:60px;margin:0'>PIN</h1>"
             "<input id=p type=tel style='display:block;width:300px;height:40px'>"
             # Keys of other domains may come first here as well.
             "<script>mm.setVaultSharedKeys('1',JSON.stringify({chromesync:[]}));"
@@ -161,8 +168,17 @@ def _google(seen: dict[str, Any], *, pattern: bool, versions: bool) -> Any:
     async def account(_request: Any) -> Any:
         return _html("account")
 
-    async def find_hub(_request: Any) -> Any:
-        # Its data arrives later than the page.
+    async def on_the_way(_request: Any) -> Any:
+        return _html(
+            f"{OTHER_PAGE_DATA}one moment<script>setTimeout(()=>"
+            "{location='/android/find/?checked=1'},600)</script>"
+        )
+
+    async def find_hub(request: Any) -> Any:
+        # Google passes through another of its pages first, and the data of the
+        # Find Hub page arrives later than the page.
+        if "checked" not in request.query:
+            raise aiohttp_web.HTTPFound("/CheckCookie")
         return _html(
             "devices<script>setTimeout(()=>{window.WIZ_global_data="
             "{FdrFJe:'-12',cfb2h:'build',SNlM0e:'at:1'}},700)</script>"
@@ -187,6 +203,7 @@ def _google(seen: dict[str, Any], *, pattern: bool, versions: bool) -> Any:
             aiohttp_web.post("/second", second),
             aiohttp_web.get("/myaccount", account),
             aiohttp_web.get("/android/find/", find_hub),
+            aiohttp_web.get("/CheckCookie", on_the_way),
             aiohttp_web.post(
                 "/android/find/_/BoqWebFindMyDeviceUi/data/batchexecute", vault_versions
             ),
@@ -229,6 +246,14 @@ async def _sign_in(
     link = f"{module.ACCOUNTS}/MergeSession" if with_link else None
     module.signed_in_link = lambda _address, _token, _id: link
 
+    logged: list[str] = []
+    module.LOG = SimpleNamespace(
+        info=lambda text, *values: (
+            logged.append(str(values[0])) if "Versions" in text else None
+        ),
+        debug=lambda *_: None,
+        error=lambda *_: None,
+    )
     output = tmp_path / "out" / "secrets.json"
     login = module.Login(output=output, allowed="127.0.0.1")
     serving = asyncio.ensure_future(module.serve(login))
@@ -268,6 +293,11 @@ async def _sign_in(
         before = float(await login.browser.evaluate("scrollY"))
         await asyncio.sleep(0.5)
         return before > 30 and before == await login.browser.evaluate("scrollY")
+
+    async def pad_is_known() -> bool:
+        """The user's page has heard where the pad is now; a finger draws there."""
+        pad = await login.browser.evaluate(module.FIND_PAD)
+        return pad is not None and pad == await user.evaluate("pad")
 
     try:
         await user.start("en-GB")
@@ -319,13 +349,12 @@ async def _sign_in(
             await user.send("Page.reload")
             await asyncio.sleep(1)
         if pattern:
-            await _until(lambda: user.evaluate("pad !== null && !!pad"), "the pad")
-            await asyncio.sleep(0.5)
+            await _until(pad_is_known, "the pad")
             if pattern == "touch":  # next to the pad a finger still scrolls
                 await drag([(330, top + 450), (330, top + 350)])
                 await _until(scrolled, "scrolling")
                 await login.browser.evaluate("scrollTo(0, 0)")
-                await asyncio.sleep(1)
+                await _until(pad_is_known, "the pad after scrolling")
             await drag([(45 + i % 3 * 90, top + 105 + i // 3 * 90) for i in DRAWN])
             await _until(
                 lambda: login.browser.evaluate(f"drawn.length === {len(DRAWN)}"),
@@ -349,6 +378,7 @@ async def _sign_in(
             "page": await text(),
             "file": output,
             "result": json.loads(output.read_text()),
+            "log": logged[-1] if logged else None,
         }
     finally:
         serving.cancel()
@@ -413,6 +443,9 @@ def test_key_versions_are_what_the_integration_reads() -> None:
     # A version locked with another key is of no use and is left out.
     assert module.key_versions(_vault_answer(foreign_key=True), KEY.hex()) == found
     assert module.key_versions(answer, bytes(32).hex()) == {}
+    # An answer in another form is named for the log, without anything from it.
+    with pytest.raises(LookupError, match=r"^\d+ \['di', 'er'\]$"):
+        module.key_versions('3\n[["di",42],["er",null,"secret"]]\n', KEY.hex())
 
 
 @needs_chrome
@@ -462,6 +495,7 @@ def _check(run: dict[str, Any], *, versions: bool = True) -> None:
     assert run["seen"]["password"] == "pass word"
     assert "You are signed in" in run["page"]
     result = run["result"]
+    assert run["log"] == ("2" if versions else "Google answered 403")
     assert result["username"] == "ann@example.com"
     assert result["aas_token"] == "aas_et/ann@example.com/oauth2_4/once"
     assert result["shared_key"] == KEY.hex()
