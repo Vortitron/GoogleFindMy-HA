@@ -14,6 +14,21 @@ yourself:
    once more before this.
 4. Go back to the setup. The app is removed again, unless you chose to keep it.
 
+## Extra tracker keys (optional)
+
+Some trackers use a newer key version than the one Google normally hands out.
+Home Assistant tells you when it has such a tracker and cannot read it. Only
+then tick **Also fetch extra tracker keys** at the bottom of the sign-in page,
+at any time before you enter the screen lock.
+
+After the screen lock the app then opens Google's Find Hub page, which asks you
+to sign in once more: it has a sign-in of its own. Use the same account. The
+keys are fetched as soon as you are in. **Skip this step** ends it without
+them, and your sign-in is saved before the step starts, so nothing in it can
+cost you the sign-in.
+
+This step has not been tested with a real Google account yet.
+
 If you close the sign-in tab, open it again from the setup window. If you close
 the setup after signing in, add the integration again within an hour: it offers
 to go on without a new sign-in.
@@ -24,10 +39,10 @@ to go on without a new sign-in.
 | --- | --- |
 | Password | Yes |
 | Tap **Yes** on your phone | Yes |
-| Code from an authenticator app, a text message, a call or a printed list | Should work; not tested with a real account yet |
-| Work or school account that signs in on the organisation's own page | Not tested; pages that open a second window will not work |
-| Passkey or security key | **No.** Choose **Try another way** on Google's page |
-| Account in the Advanced Protection Program, or with security keys only | **No** |
+| Code from an authenticator app, a text message, a call or a printed list | Meant to work; not tested with a real account yet |
+| Work or school account that signs in on the organisation's own page | Meant to work, not tested; pages that open a second window will not work |
+| Passkey or security key | **Not supported yet.** Choose **Try another way** on Google's page |
+| Account in the Advanced Protection Program, or with security keys only | **Not supported yet** |
 
 Passkeys and security keys are tied to the browser and device in front of you.
 Google's page runs in a browser on your Home Assistant, which cannot reach them.
@@ -47,10 +62,14 @@ secrets.json** in the setup.
   Assistant with `http://`, that part is not encrypted; the page warns you.
 - Only Home Assistant administrators can open the page, and only the one who
   opened it first until the sign-in is over. It closes after 15 minutes.
-- The result is an account token and the Find Hub key. The app hands them over
-  in `/share/googlefindmy/secrets.json`; the integration reads that file within
+- Only if you ask for the extra tracker keys, the app opens Google's Find Hub
+  page after the screen lock. The key versions it fetches there stay locked
+  with the Find Hub key; versions that this key does not open are left out.
+- The result is an account token, the Find Hub key and, if fetched, these key
+  versions. The app hands them over in
+  `/share/googlefindmy/secrets.json`; the integration reads that file within
   seconds and deletes it.
-- The integration keeps both in Home Assistant's own storage, so they are part
+- The integration keeps them in Home Assistant's own storage, so they are part
   of your backups. The token gives wide access to your Google account: protect
   your backups. To withdraw it, remove the device this sign-in added from the
   device list of your Google account.

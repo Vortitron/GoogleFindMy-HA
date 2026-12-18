@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.7
+
+- Optional, ticked on the sign-in page: fetch the owner-key versions of the
+  account vault with one more sign-in on Google's Find Hub page, which can be
+  skipped. 0.4.5 and 0.4.6 tried it without that sign-in; Find Hub refuses it.
+- If Google asks for a second sign-in before the screen lock, it must be for
+  the same account.
+
 ## 0.4.4
 
 - Only the person who opened the sign-in can see and use it until it is over.
