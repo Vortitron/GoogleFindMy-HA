@@ -15,6 +15,7 @@ import os
 import signal
 import socket
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +131,23 @@ async def test_a_stop_closes_the_browser_and_the_server(
 
 
 @pytest.mark.asyncio
+async def test_a_command_does_not_wait_for_a_browser_that_is_gone() -> None:
+    """The command of a page that is still open would hang for a minute."""
+    browser = _load().Browser()
+
+    class Socket:
+        async def send_json(self, _message: Any) -> None:
+            """Take the command; nobody will answer it."""
+
+    browser._socket = Socket()
+    waiting = asyncio.ensure_future(browser.send("Page.enable"))
+    await asyncio.sleep(0)
+    await browser.stop()
+    done, _ = await asyncio.wait({waiting}, timeout=2)
+    assert done and waiting.cancelled()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("row", [["key", "SENTINEL-VALUE", "finder_hw", 1], ["key"]])
 async def test_no_value_of_an_answer_is_logged(
     caplog: pytest.LogCaptureFixture, row: list[Any]
@@ -138,6 +156,7 @@ async def test_no_value_of_an_answer_is_logged(
     module = _load()
     payload = json.dumps([[None, None, None, None, None, [row]]])
     answer = json.dumps([["wrb.fr", "FAvFKc", payload]])
+    module.NO_KEYS_RETRY_S = module.NO_KEYS_PAUSE_S = 0
     login = module.Login()
 
     async def nothing(*_args: Any, **_params: Any) -> dict[str, Any]:
@@ -152,7 +171,134 @@ async def test_no_value_of_an_answer_is_logged(
         assert await login._key_versions(RESULT["shared_key"]) == {}
     assert "an answer in another form, ValueError" in caplog.text
     assert "SENTINEL-VALUE" not in caplog.text
-    assert "SENTINEL-VALUE" not in login.note
+    assert login.note == {"no_versions": "other_form"}
+
+
+@pytest.mark.parametrize(
+    ("error", "logged"),
+    [
+        ("BadAuthentication", "BadAuthentication"),
+        (" needsbrowser ", "NeedsBrowser"),
+        ("ann@example.com", "UNRECOGNIZED (15 chars)"),
+        ("SecretTokenText", "UNRECOGNIZED (15 chars)"),
+        (["SecretTokenText"], "UNRECOGNIZED (19 chars)"),
+        (None, "no reason given"),
+        ("", "no reason given"),
+    ],
+)
+def test_only_a_known_error_of_google_is_logged(
+    error: object,
+    logged: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without a link for the browser, no text of Google's reaches the log."""
+    google = types.ModuleType("gpsoauth")
+    answer = {} if error is None else {"Error": error}
+    google.perform_oauth = lambda *_args, **_kwargs: answer  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gpsoauth", google)
+    caplog.set_level(logging.DEBUG)
+    assert _load().signed_in_link("ann@example.com", "t", 1) is None
+    assert [record.getMessage() for record in caplog.records] == [
+        f"No link for the browser: {logged}"
+    ]
+
+
+def test_the_known_errors_are_those_of_the_integration() -> None:
+    """The app cannot import the integration, so it holds a copy of the list."""
+    from custom_components.googlefindmy.Auth.gpsoauth_loader import (  # noqa: PLC0415
+        GPSOAUTH_ERROR_CODES,
+        classify_gpsoauth_error,
+    )
+
+    module = _load()
+    assert module.KNOWN_ERRORS == GPSOAUTH_ERROR_CODES
+    for value in (*GPSOAUTH_ERROR_CODES, "unknown", "ann@example.com", ["x"], "", None):
+        assert module.error_kind(value) == classify_gpsoauth_error(value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ours", [403, "[]", '[["er",null]]', "[[broken"])
+async def test_the_answer_of_the_page_counts_whatever_ours_is(ours: object) -> None:
+    """The page's answer may arrive while Google turns down the app's request."""
+    module = _load()
+    module.NO_KEYS_RETRY_S = module.NO_KEYS_PAUSE_S = 0
+    login = module.Login()
+    keys = {"2": {"version": 2}}
+
+    def read(answer: str, _shared_key: str) -> dict[str, Any]:
+        return keys if answer == "of the page" else real(answer, _shared_key)
+
+    real, module.key_versions = module.key_versions, read
+    asked = 0
+
+    async def evaluate(_script: str) -> object:
+        nonlocal asked
+        asked += 1
+        if asked == 2:  # at the point of giving up
+            login.browser.versions.put_nowait("of the page")
+        return ours
+
+    login.browser.evaluate = evaluate
+    found, _why = await login._ask_for_versions(RESULT["shared_key"])
+    assert found == keys
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["request", "step", "error", "skip", "list"])
+async def test_an_answer_of_the_page_is_never_left_unread(end: str) -> None:
+    """Whatever ends the wait, keys that Google has already given are used."""
+    module = _load()
+    module.ASK_LIMIT_S = 0.1 if end == "request" else 60
+    module.VERSIONS_LIMIT_S = 60 if end == "request" else 0.1
+    module.key_versions = lambda answer, _shared_key: (
+        {} if answer == "of ours" else {"2": {"version": 2}}
+    )
+    login = module.Login()
+
+    async def nothing(*_args: Any, **_params: Any) -> dict[str, Any]:
+        return {}
+
+    async def evaluate(_script: str) -> object:
+        login.browser.versions.put_nowait("of the page")
+        if end == "error":
+            raise RuntimeError
+        if end == "skip":
+            login.skipped.set()
+            return None
+        if end == "list":  # a list without a version that opens
+            return "of ours"
+        return await asyncio.Event().wait()
+
+    login.browser.send = nothing
+    login.browser.evaluate = evaluate
+    async with asyncio.timeout(5):
+        found = await login._key_versions(RESULT["shared_key"])
+    assert found == {"2": {"version": 2}}
+    assert login.note == {"versions": 1}
+
+
+@pytest.mark.asyncio
+async def test_the_wait_for_keys_starts_again_after_a_sign_in() -> None:
+    """Time on Google's sign-in page does not count as time without an answer."""
+    module = _load()
+    module.NO_KEYS_RETRY_S, module.NO_KEYS_PAUSE_S = 0.2, 0
+    login = module.Login()
+    answers = iter([403, None, 403, "keys"])
+    module.key_versions = lambda _answer, _shared_key: {"1": {"version": 1}}
+
+    async def evaluate(_script: str) -> object:
+        return next(answers)
+
+    login.browser.evaluate = evaluate
+    assert (await login._ask_for_versions(RESULT["shared_key"]))[0]
+
+
+def test_names_of_an_answer_are_logged_only_if_known() -> None:
+    """A name in the unlock page's answer could be anything as well."""
+    module = _load()
+    answer = json.dumps({"finder_hw": [{"epoch": 1, "SecretToken": 2}], "ann@x.se": []})
+    assert module.shape(answer) == "{'finder_hw': ['epoch', 'text11'], 'text8': []}"
 
 
 def test_importing_the_script_for_the_image_runs_nothing() -> None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import importlib.util
 import json
 import os
@@ -104,6 +105,7 @@ def _html(body: str) -> Any:
     )
 
 
+CTRL, META = 2, 4  # modifier keys, as Chromium's control port counts them
 DRAWN = (0, 1, 2, 4, 6)  # a Z without its last line
 # Google's page for a phone with a pattern: dots to draw over, then a button.
 PATTERN = (
@@ -263,10 +265,10 @@ def _google(
         )
 
     async def vault_versions(request: Any) -> Any:
-        if step3 == "refused":
-            raise aiohttp_web.HTTPForbidden
         seen["asked"] = seen.get("asked", 0) + 1
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if step3 == "refused" or (step3 == "page only" and not token):
+            raise aiohttp_web.HTTPForbidden
         if not token:  # the app's own request
             form = await request.post()
             assert (form["at"], request.query["f.sid"]) == ("at:1", "-12")
@@ -389,6 +391,14 @@ async def _sign_in(
         else:
             await user.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
 
+    async def select_all(modifier: int) -> None:
+        """Press the shortcut on the user's keyboard."""
+        key = {"key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65}
+        for kind in ("rawKeyDown", "keyUp"):
+            await user.send(
+                "Input.dispatchKeyEvent", type=kind, modifiers=modifier, **key
+            )
+
     async def scrolled() -> bool:
         before = float(await login.browser.evaluate("scrollY"))
         await asyncio.sleep(0.5)
@@ -417,7 +427,10 @@ async def _sign_in(
         await fields(2)
 
         async def passkey_hint() -> bool:
-            return "try another way" in await text()
+            # In full: what the header cuts off is the part that helps.
+            return "try another way" in await text() and bool(
+                await user.evaluate("$('step').scrollWidth <= $('step').clientWidth")
+            )
 
         await _until(passkey_hint, "passkey hint")
         assert await login.browser.evaluate("document.title") == (
@@ -426,12 +439,16 @@ async def _sign_in(
         await shot("1-sign-in")
         await user.act({"tap": [100, top + 80]})
         await asyncio.sleep(0.3)
+        await user.act({"text": "wrong@example.com"})
+        await select_all(CTRL)  # what is typed next replaces it
         for letter in address:
             await user.act({"text": letter})
         await user.act({"text": "x"})
         await user.act({"key": "Backspace"})
         await user.act({"tap": [100, top + 120]})
         await asyncio.sleep(0.3)
+        await user.act({"text": "wrong"})
+        await select_all(META)
         await user.act({"text": "pass word"})  # pasted in one piece
         # The quick picture gives way to one that is sharp on this screen.
         await _until(lambda: user.evaluate("view.naturalWidth === 780"), "sharpness")
@@ -454,10 +471,23 @@ async def _sign_in(
             await asyncio.sleep(1)
             assert await asked()
             await shot("2-address")
-            await user.evaluate(
-                f"note.querySelector('input').value='{address}';"
-                "note.querySelector('button').click()"
+
+            async def answer(address: str) -> None:
+                await user.evaluate(
+                    f"note.querySelector('input').value='{address}';"
+                    "note.querySelector('button').click()"
+                )
+
+            async def turned_down() -> bool:
+                return await asked() and "whole address" in await text()
+
+            await answer("ann@example")
+            await _until(turned_down, "the question after half an address")
+            assert await user.evaluate("note.querySelector('input').value") == (
+                "ann@example"
             )
+            await shot("2-address-again")
+            await answer(address)
 
         if second_account.casefold() != "ann@example.com":
             return {
@@ -539,7 +569,18 @@ async def _sign_in(
                 assert not serving.done() and not output.exists()
                 await user.send("Page.navigate", url=f"http://127.0.0.1:{module.PORT}/")
                 await _until(third_step, "step 3 again")
-            if step3 == "skip":
+            if step3 == "crashed":  # as it does where memory is short
+                devtools = login.browser._socket
+
+                async def crashed() -> bool:
+                    # On a busy machine a crash can get lost; the page lives on then.
+                    with contextlib.suppress(ConnectionError):
+                        await devtools.send_json({"id": -1, "method": "Page.crash"})
+                        await asyncio.sleep(1)
+                    return bool(devtools.closed)
+
+                await _until(crashed, "the crash")
+            elif step3 == "skip":
                 await user.evaluate("document.getElementById('skip').click()")
             elif step3 != "timeout":
                 await fields(2)
@@ -584,8 +625,8 @@ async def test_whole_sign_in(tmp_path: Path, socket_enabled: None) -> None:
     assert run["seen"]["told_the_page"]
     assert run["seen"]["find_hub_account"] == "ann@example.com"
     assert not run["seen"]["saved_before"]
-    assert run["note"] == "The keys for newer trackers are included (versions: 2)."
-    assert run["note"] in run["page"]
+    assert run["note"] == {"versions": 2}
+    assert "The keys for newer trackers are included (versions: 2)." in run["page"]
 
 
 @needs_chrome
@@ -642,6 +683,17 @@ async def test_key_versions_where_the_session_is_accepted(
 
 @needs_chrome
 @pytest.mark.asyncio
+async def test_a_refused_request_of_ours_leaves_the_one_of_the_page(
+    tmp_path: Path, socket_enabled: None
+) -> None:
+    """Google may refuse the app with a 403 and still answer its own page."""
+    run = await _sign_in(tmp_path, step3="page only")
+    _check(run)
+    assert run["seen"]["told_the_page"]
+
+
+@needs_chrome
+@pytest.mark.asyncio
 async def test_step_3_goes_on_while_the_page_is_closed(
     tmp_path: Path, socket_enabled: None
 ) -> None:
@@ -659,6 +711,7 @@ async def test_step_3_goes_on_while_the_page_is_closed(
         ("empty", "Google returned none for this sign-in."),
         ("other", "Google holds none that this account's key opens."),
         ("timeout", "the sign-in on Find Hub took too long."),
+        ("crashed", "something went wrong."),
     ],
 )
 async def test_sign_in_is_complete_without_the_key_versions(
@@ -668,8 +721,7 @@ async def test_sign_in_is_complete_without_the_key_versions(
     run = await _sign_in(tmp_path, step3=step3)
     _check(run, versions=False)
     assert not run["seen"]["saved_before"]
-    assert run["note"] == f"The keys for newer trackers are not included: {why}"
-    assert run["note"] in run["page"]
+    assert f"The keys for newer trackers are not included: {why}" in run["page"]
 
 
 @needs_chrome
@@ -733,6 +785,9 @@ def test_key_versions_are_what_the_integration_reads() -> None:
     # An answer in another form is named for the log, without anything from it.
     with pytest.raises(LookupError, match=r"^\d+ \['di', 'er'\]$"):
         module.key_versions('3\n[["di",42],["er",null,"secret"]]\n', KEY.hex())
+    # Neither is a tag that is not known to be one.
+    with pytest.raises(module.OtherAnswer, match=r"^\d+ \['text11', '7', 'di'\]$"):
+        module.key_versions('3\n[["SecretToken",42],[7],["di"]]\n', KEY.hex())
 
 
 @needs_chrome
@@ -750,18 +805,26 @@ async def test_only_the_person_who_started_is_admitted(socket_enabled: None) -> 
     module = _load()
     login = module.Login(allowed="127.0.0.1")
     app = aiohttp_web.Application()
-    app.add_routes([aiohttp_web.get("/", login.index)])
+    app.add_routes(
+        [aiohttp_web.get("/", login.index), aiohttp_web.get("/ws", login.viewer)]
+    )
     async with test_utils.TestClient(test_utils.TestServer(app)) as client:
 
-        async def status(user: str) -> int:
-            answer = await client.get("/", headers={"X-Remote-User-Id": user})
+        async def status(user: str, path: str = "/") -> int:
+            answer = await client.get(path, headers={"X-Remote-User-Id": user})
+            told = 'data-failed="in_use"' in await answer.text()
+            assert told is (user == "bob")
             return int(answer.status)
 
         assert await status("ann") == 200
         assert await status("bob") == 403
+        assert await status("bob", "/ws") == 403
+        assert login.browser.viewer is None
         assert await status("ann") == 200
+        assert await status("ann", "/ws") == 400  # let in, but no WebSocket
         login.allowed = module.INGRESS_PROXY
         assert await status("ann") == 403
+        assert await status("ann", "/ws") == 403
 
 
 def test_answers_without_a_usable_key() -> None:
