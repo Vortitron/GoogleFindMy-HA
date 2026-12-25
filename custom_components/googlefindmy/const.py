@@ -7,7 +7,6 @@ Keep comments and docstrings in English; user-facing strings belong in translati
 
 from __future__ import annotations
 
-import hashlib
 import math
 import time
 from collections.abc import Mapping, Sequence
@@ -22,6 +21,13 @@ from typing import Final, Literal
 DOMAIN: str = "googlefindmy"
 # Shared hass.data key for the global EID resolver instance
 DATA_EID_RESOLVER: Final[Literal["eid_resolver"]] = "eid_resolver"
+# Shared hass.data key for the automatic beacon clock search beside it.
+DATA_CLOCK_AUTO_SEARCH: Final[Literal["clock_auto_search"]] = "clock_auto_search"
+# "owner/name" of the GitHub repository a HACS installation came from. Always empty
+# in the repository: release-stamp.yml sets it in the HACS ZIP only, after the stamp
+# commit, because a committed value would reach the other repository with the next
+# sync. Empty also in a copy made by hand; then the source is unknown.
+INTEGRATION_SOURCE_REPOSITORY: str = ""
 # Latest config entry schema version handled by this integration.
 CONFIG_ENTRY_VERSION: int = 2
 # Integration version. MUST be bumped together with manifest.json "version" and
@@ -34,7 +40,7 @@ CONFIG_ENTRY_VERSION: int = 2
 # NOTE: no ": str" annotation on purpose -- semantic-release's version_variables
 # regex only matches `NAME = "x"`, not `NAME: str = "x"`. Re-adding the annotation
 # would silently skip this file on the automated version bump.
-INTEGRATION_VERSION = "1.15.52"
+INTEGRATION_VERSION = "1.15.54"
 
 # --------------------------------------------------------------------------------------
 # Sound dispatch outcome (API -> coordinator boundary)
@@ -603,10 +609,21 @@ OPT_GOOGLE_HOME_FILTER_ENABLED: str = "google_home_filter_enabled"
 OPT_GOOGLE_HOME_FILTER_KEYWORDS: str = "google_home_filter_keywords"
 OPT_MAP_VIEW_TOKEN_EXPIRATION: str = "map_view_token_expiration"
 OPT_MAP_VIEW_ENABLED: str = "map_view_enabled"
+# Random value every map link of the entry is derived with; a new value revokes
+# the links issued so far (``map_access.py``). Managed by the integration, not by
+# a form. The key is absent from DEFAULT_OPTIONS on purpose: setup draws one.
+OPT_MAP_LINK_GENERATION: str = "map_link_generation"
+# Path of the Home Assistant panel that shows the map to signed-in users. The
+# panel module repeats it (``frontend/googlefindmy-map-panel.js``).
+MAP_PANEL_URL_PATH: str = "googlefindmy-map"
 OPT_SEMANTIC_LOCATIONS: str = "semantic_locations"
 OPT_CONTRIBUTOR_MODE: str = "contributor_mode"
 OPT_IGNORED_DEVICES: str = "ignored_devices"
 OPT_DELETE_CACHES_ON_REMOVE: str = "delete_caches_on_remove"
+# Whether a tracker with a new, recent pairing date gets a short beacon clock
+# search without a call, and a repair issue that offers the full search
+# (``clock_auto_search.py``).
+OPT_AUTOMATIC_CLOCK_SEARCH: str = "automatic_clock_search"
 OPT_STALE_THRESHOLD: str = "stale_threshold"
 OPT_SHOW_LOCATION_AGE: str = "show_location_age"
 OPT_SPEED_GATE_ENABLED: str = "speed_gate_enabled"
@@ -652,9 +669,11 @@ OPTION_KEYS: tuple[str, ...] = (
     OPT_GOOGLE_HOME_FILTER_KEYWORDS,
     OPT_MAP_VIEW_TOKEN_EXPIRATION,
     OPT_MAP_VIEW_ENABLED,
+    OPT_MAP_LINK_GENERATION,
     OPT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_SEMANTIC_LOCATIONS,
     OPT_DELETE_CACHES_ON_REMOVE,
+    OPT_AUTOMATIC_CLOCK_SEARCH,
     OPT_CONTRIBUTOR_MODE,
     OPT_STALE_THRESHOLD,
     OPT_SHOW_LOCATION_AGE,
@@ -755,8 +774,17 @@ DEFAULT_SEMANTIC_DETECTION_RADIUS: float = (
 # easily overridden by real GPS fixes.
 DEFAULT_FALLBACK_ACCURACY_M: float = 50.0
 
-# Location timestamp acceptance window
-MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S: float = 24 * 60 * 60  # 24 hours
+# How far a location report may be stamped ahead of the system clock (2 hours).
+# Report times are UTC seconds, so the drift covers wrong clocks, not time zones.
+# The decoder and the coordinator share this value: a report the coordinator
+# would reject must not first win the selection over a good one of the same answer
+# (exceptions: ``_drop_future_reports``).
+MAX_ACCEPTED_LOCATION_FUTURE_DRIFT_S: float = 2 * 60 * 60
+
+# How far ahead a timestamp may lie when the decoder normalizes it (24 hours).
+# Bounds the normalized pairing and creation dates, and a report time before
+# decryption; the raw date fields of an answer are not checked against it.
+MAX_PARSED_TIMESTAMP_FUTURE_DRIFT_S: float = 24 * 60 * 60
 
 # Stats entities
 DEFAULT_ENABLE_STATS_ENTITIES: bool = True
@@ -778,6 +806,7 @@ DEFAULT_MAP_VIEW_ENABLED: bool = True
 DEFAULT_LOCAL_EID_RESOLUTION_ENABLED: bool = True
 
 DEFAULT_DELETE_CACHES_ON_REMOVE: bool = True
+DEFAULT_AUTOMATIC_CLOCK_SEARCH: bool = False
 
 # Stale threshold: After this many seconds without a location update,
 # the tracker state becomes "unknown". This is always enabled.
@@ -891,6 +920,7 @@ DEFAULT_OPTIONS: dict[str, object] = {
     OPT_LOCAL_EID_RESOLUTION_ENABLED: DEFAULT_LOCAL_EID_RESOLUTION_ENABLED,
     OPT_SEMANTIC_LOCATIONS: {},
     OPT_DELETE_CACHES_ON_REMOVE: DEFAULT_DELETE_CACHES_ON_REMOVE,
+    OPT_AUTOMATIC_CLOCK_SEARCH: DEFAULT_AUTOMATIC_CLOCK_SEARCH,
     OPT_CONTRIBUTOR_MODE: DEFAULT_CONTRIBUTOR_MODE,
     OPT_STALE_THRESHOLD: DEFAULT_STALE_THRESHOLD,
     OPT_SHOW_LOCATION_AGE: DEFAULT_SHOW_LOCATION_AGE,
@@ -1403,6 +1433,16 @@ def frozen_attributes_issue_id(entry_id: str) -> str:
 # update that turned automatic location polling off for trackers without a
 # stored choice. It stays until the user confirms it or the entry goes away.
 ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY: str = "automatic_polling_default_off"
+# Repair issue of an automatic beacon clock search that found nothing; one per
+# device, fixable: the fix flow requests the full search (``repairs.py``). The
+# translation key is ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY after the short
+# search (a request to place the tracker next to a scanner), this one after
+# the full search (a finding), and ISSUE_BEACON_CLOCK_SEARCHING_KEY while a
+# requested full search waits or runs (its fix flow stops it); the issue id
+# always starts with this one.
+ISSUE_BEACON_CLOCK_NOT_FOUND_KEY: str = "beacon_clock_not_found"
+ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY: str = "beacon_clock_near_scanner"
+ISSUE_BEACON_CLOCK_SEARCHING_KEY: str = "beacon_clock_searching"
 
 
 def automatic_polling_notice_issue_id(entry_id: str) -> str:
@@ -1526,10 +1566,10 @@ def map_token_secret_seed(
     expiration_enabled: bool,
     now: int | None = None,
 ) -> str:
-    """Return the secret seed string used to derive map-view tokens.
+    """Return the seed that binds a map-view token to an entry and a week.
 
-    Callers should pass the seed to :func:`map_token_hex_digest` to obtain the
-    user-facing token string used in map URLs and entity configuration links.
+    The seed is not confidential and is not a token. ``map_access.py`` keys it
+    with the installation secret to obtain the token used in map links.
 
     Args:
         ha_uuid: Home Assistant instance UUID (e.g., `hass.data["core.uuid"]`).
@@ -1549,17 +1589,6 @@ def map_token_secret_seed(
         week = now // WEEK_SECONDS
         return f"{safe_uuid}:{entry_id}:{week}"
     return f"{safe_uuid}:{entry_id}:static"
-
-
-def map_token_hex_digest(seed: str) -> str:
-    """Return the 16-character hex token derived from a seed value.
-
-    The helper generates a SHA-256 digest of ``seed`` and truncates it to the
-    first 16 hexadecimal characters, ensuring a consistent token format across
-    all components.
-    """
-
-    return hashlib.sha256(seed.encode()).hexdigest()[:16]
 
 
 # Options key holding an optional list of *additional* ``secrets.json`` paths the
@@ -1587,6 +1616,7 @@ PHONE_MAX_AUTH_RESENDS: int = 1
 __all__ = [
     "DOMAIN",
     "INTEGRATION_VERSION",
+    "INTEGRATION_SOURCE_REPOSITORY",
     "SERVICE_DEVICE_NAME",
     "SERVICE_DEVICE_MODEL",
     "SERVICE_DEVICE_MANUFACTURER",
@@ -1619,9 +1649,11 @@ __all__ = [
     "OPT_GOOGLE_HOME_FILTER_KEYWORDS",
     "OPT_MAP_VIEW_TOKEN_EXPIRATION",
     "OPT_MAP_VIEW_ENABLED",
+    "OPT_MAP_LINK_GENERATION",
     "OPT_LOCAL_EID_RESOLUTION_ENABLED",
     "OPTION_KEYS",
     "OPT_DELETE_CACHES_ON_REMOVE",
+    "OPT_AUTOMATIC_CLOCK_SEARCH",
     "OPT_STALE_THRESHOLD",
     "OPT_SHOW_LOCATION_AGE",
     "OPT_SPEED_GATE_ENABLED",
@@ -1664,6 +1696,7 @@ __all__ = [
     "DEFAULT_MAP_VIEW_ENABLED",
     "DEFAULT_LOCAL_EID_RESOLUTION_ENABLED",
     "DEFAULT_DELETE_CACHES_ON_REMOVE",
+    "DEFAULT_AUTOMATIC_CLOCK_SEARCH",
     "DEFAULT_STALE_THRESHOLD",
     "DEFAULT_SHOW_LOCATION_AGE",
     "DEFAULT_OPTIONS",
@@ -1717,6 +1750,9 @@ __all__ = [
     "is_owner_key_version_issue_for",
     "frozen_attributes_issue_id",
     "ISSUE_AUTOMATIC_POLLING_DEFAULT_OFF_KEY",
+    "ISSUE_BEACON_CLOCK_NOT_FOUND_KEY",
+    "ISSUE_BEACON_CLOCK_NEAR_SCANNER_KEY",
+    "ISSUE_BEACON_CLOCK_SEARCHING_KEY",
     "automatic_polling_notice_issue_id",
     "sound_buttons_removed_signal",
     "device_type_translation_key",
@@ -1737,7 +1773,6 @@ __all__ = [
     "ignored_choices_for_ui",
     "WEEK_SECONDS",
     "map_token_secret_seed",
-    "map_token_hex_digest",
     "SECRETS_EXTRA_WATCH_PATHS",
     "PHONE_ID_PREFIX",
     "PHONE_ID_HEX_LEN",
